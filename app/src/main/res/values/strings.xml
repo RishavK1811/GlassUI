@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">GlassUI</string>
+    <string name="accessibility_service_label">GlassUI Island Overlay</string>
+    <string name="accessibility_service_description">Displays the GlassUI dynamic pill overlay without reading screen content.</string>
+    <string name="notification_listener_label">GlassUI Media Island</string>
+    <string name="widget_clock_label">Nothing Dot Clock</string>
+    <string name="widget_clock_description">Dot-matrix header &amp; monospace clock with Nothing Red accent.</string>
+    <string name="widget_battery_label">Nothing Battery Ring</string>
+    <string name="widget_battery_description">24-dot segmented battery ring with live charge accent.</string>
+    <string name="widget_photo_label">Nothing Photo Frame</string>
+    <string name="widget_photo_description">Offline photo frame with Rounded, Circle, Squircle &amp; B&amp;W modes.</string>
+</resources>
