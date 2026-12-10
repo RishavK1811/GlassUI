@@ -12,7 +12,7 @@ A lightweight, **100% offline** Android customization suite combining a liquid D
 ## Download (`v1.0.0`)
 
 1. Open the **[GlassUI v1.0.0 Release Page](https://github.com/RishavK1811/GlassUI/releases/tag/v1.0.0)**.
-2. Download **`GlassUI-v1.0.0.apk`** (`2.53 MiB`) and **`GlassUI-v1.0.0.apk.sha256`**.
+2. Download **`GlassUI-v1.0.0.apk`** (`2.55 MiB`) and **`GlassUI-v1.0.0.apk.sha256`**.
 3. Verify file integrity before installing:
 
 ```bash
@@ -22,7 +22,7 @@ sha256sum -c GlassUI-v1.0.0.apk.sha256
 Expected SHA-256 checksum:
 
 ```text
-32cd190992c566e50133cfa3408da5f6781d545076df353b04e35971bedea844  GlassUI-v1.0.0.apk
+096aea1d2b5f9c36302da119486d4a0007eed97f242a7222bdc7ec4961323fab  GlassUI-v1.0.0.apk
 ```
 
 ---
