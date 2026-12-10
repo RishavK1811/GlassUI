@@ -12,6 +12,7 @@ import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -24,6 +25,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
@@ -108,9 +110,6 @@ class IslandOverlayService : AccessibilityService() {
     private var lastOrientation = -1
     private val anchorState = MutableStateFlow(IslandAnchorState())
     private val windowGeometryState = MutableStateFlow(WindowGeometrySpec())
-    private val isSettlingToVerticalState = MutableStateFlow(false)
-    private var verticalSettleJob: Job? = null
-    private var lastLandscapeHorizontalCard = false
     private var mediaTracker: MediaSessionTracker? = null
     private var notificationTracker: NotificationTracker? = null
     private var liveActivityTracker: LiveActivityTracker? = null
@@ -127,6 +126,7 @@ class IslandOverlayService : AccessibilityService() {
     private val isLandscapeState = MutableStateFlow(false)
     private val isUnlockAnimatingState = MutableStateFlow(false)
     private val touchPhysics = MutableStateFlow(IslandTouchPhysics())
+    private val volumeEdgeOvershootState = MutableStateFlow(0f)
     private val keyguardManager by lazy { getSystemService(KeyguardManager::class.java) }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var screenReceiver: BroadcastReceiver? = null
@@ -142,6 +142,7 @@ class IslandOverlayService : AccessibilityService() {
     private var lastNotificationKey: String? = null
     private var lastAlertEpoch: Long = -1L
     private var lastAlertSequenceId: Long = -1L
+    private var lastVolumeSequenceId: Long = -1L
     private var lastHasIncomingCall = false
 
     override fun onCreate() {
@@ -278,8 +279,6 @@ class IslandOverlayService : AccessibilityService() {
         }
         screenReceiver = null
         unregisterDisplayListener()
-        verticalSettleJob?.cancel()
-        verticalSettleJob = null
         lockWidgetReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
         }
@@ -291,6 +290,8 @@ class IslandOverlayService : AccessibilityService() {
         detachLockWidgetImmediately()
         IslandNotificationListener.unbindTrackers()
         detachOverlay()
+        volumeEdgeOvershootState.value = 0f
+        systemEventTracker?.setVolumeInteractionActive(false)
         systemEventTracker?.stop()
         systemEventTracker = null
         idleWidgetTracker?.stop()
@@ -425,55 +426,41 @@ class IslandOverlayService : AccessibilityService() {
             )
         }
 
-        val leftRect = cutout?.boundingRectLeft?.takeIf { !it.isEmpty }
-        val rightRect = cutout?.boundingRectRight?.takeIf { !it.isEmpty }
-        val allRects = cutout?.boundingRects.orEmpty()
-        val leftCandidate = leftRect
-            ?: allRects.firstOrNull { !it.isEmpty && it.centerX() < screenW / 2 }
-        val rightCandidate = rightRect
-            ?: allRects.firstOrNull { !it.isEmpty && it.centerX() >= screenW / 2 }
+        val allRects = cutout?.boundingRects.orEmpty().filter { !it.isEmpty }
+        val primaryCutout = allRects.firstOrNull()
+        val isRightSide = when {
+            primaryCutout != null -> primaryCutout.centerX() >= screenW / 2
+            cutout?.boundingRectRight?.isEmpty == false -> true
+            cutout?.boundingRectLeft?.isEmpty == false -> false
+            else -> rotation == Surface.ROTATION_270
+        }
+        val topMarginPx = dpToPx(LANDSCAPE_TOP_OFFSET_DP)
 
-        return when {
-            leftCandidate != null -> IslandAnchorState(
-                edge = IslandAnchorEdge.LEFT_CUTOUT,
-                isLandscape = true,
-                anchorX = leftCandidate.left.coerceAtLeast(0),
-                anchorY = leftCandidate.centerY(),
-                cutoutWidthPx = leftCandidate.width().coerceAtLeast(0),
-                cutoutHeightPx = leftCandidate.height().coerceAtLeast(0),
-                screenWidthPx = screenW,
-                screenHeightPx = screenH,
-            )
-
-            rightCandidate != null -> IslandAnchorState(
+        return if (isRightSide) {
+            val rightEdge = primaryCutout?.right
+                ?: cutout?.boundingRectRight?.takeIf { !it.isEmpty }?.right
+                ?: (screenW - dpToPx(10))
+            IslandAnchorState(
                 edge = IslandAnchorEdge.RIGHT_CUTOUT,
                 isLandscape = true,
-                anchorX = (screenW - rightCandidate.right).coerceAtLeast(0),
-                anchorY = rightCandidate.centerY(),
-                cutoutWidthPx = rightCandidate.width().coerceAtLeast(0),
-                cutoutHeightPx = rightCandidate.height().coerceAtLeast(0),
+                anchorX = (screenW - rightEdge).coerceIn(dpToPx(8), dpToPx(24)),
+                anchorY = topMarginPx,
+                cutoutWidthPx = primaryCutout?.width()?.coerceAtLeast(0) ?: 0,
+                cutoutHeightPx = primaryCutout?.height()?.coerceAtLeast(0) ?: 0,
                 screenWidthPx = screenW,
                 screenHeightPx = screenH,
             )
-
-            rotation == Surface.ROTATION_270 -> IslandAnchorState(
-                edge = IslandAnchorEdge.RIGHT_CUTOUT,
-                isLandscape = true,
-                anchorX = dpToPx(6),
-                anchorY = screenH / 2,
-                cutoutWidthPx = 0,
-                cutoutHeightPx = 0,
-                screenWidthPx = screenW,
-                screenHeightPx = screenH,
-            )
-
-            else -> IslandAnchorState(
+        } else {
+            val leftEdge = primaryCutout?.left
+                ?: cutout?.boundingRectLeft?.takeIf { !it.isEmpty }?.left
+                ?: dpToPx(10)
+            IslandAnchorState(
                 edge = IslandAnchorEdge.LEFT_CUTOUT,
                 isLandscape = true,
-                anchorX = dpToPx(6),
-                anchorY = screenH / 2,
-                cutoutWidthPx = 0,
-                cutoutHeightPx = 0,
+                anchorX = leftEdge.coerceIn(dpToPx(8), dpToPx(24)),
+                anchorY = topMarginPx,
+                cutoutWidthPx = primaryCutout?.width()?.coerceAtLeast(0) ?: 0,
+                cutoutHeightPx = primaryCutout?.height()?.coerceAtLeast(0) ?: 0,
                 screenWidthPx = screenW,
                 screenHeightPx = screenH,
             )
@@ -501,7 +488,6 @@ class IslandOverlayService : AccessibilityService() {
         media: IslandMediaState?,
         idleWidget: IdleWidgetSnapshot?,
         swappedPrimaryId: String?,
-        settlingToVertical: Boolean,
     ): WindowGeometrySpec {
         val allowLockDisplay = !isLocked || !config.hideCompletelyOnLockScreen
         val landscapeBlocked = anchor.isLandscape && config.landscapeBehavior == IslandConfig.LANDSCAPE_HIDE
@@ -524,7 +510,15 @@ class IslandOverlayService : AccessibilityService() {
         val hasActiveCall = primarySlot is IslandSlot.Call || hasIncomingCall
         val showCharging = hasCharging && !expanded && !landscapeBlocked
         val showUnlock = !isLocked && isUnlockAnimating && !expanded && !showCharging && !landscapeBlocked
-        val showTransient = !showCharging && !showUnlock && !hasActiveCall && transientSystem != null && !expanded && !landscapeBlocked
+        val isVolumeTransient = transientSystem is SystemEventState.VolumeEvent
+        val showTransient = !showCharging &&
+            !showUnlock &&
+            !hasIncomingCall &&
+            (!hasActiveCall || isVolumeTransient) &&
+            transientSystem != null &&
+            !expanded &&
+            !landscapeBlocked
+        val showVolumeHud = showTransient && isVolumeTransient
         val visibleIdleWidget = if (!isLocked && !landscapeBlocked && config.enableIdleWidgets) {
             idleWidget
         } else {
@@ -532,178 +526,88 @@ class IslandOverlayService : AccessibilityService() {
         }
         val hasTouchIdleWidget = primarySlot == null && visibleIdleWidget != null
 
-        val isNotificationActive = allowLockDisplay &&
-            !landscapeBlocked &&
-            !showCharging &&
-            !showUnlock &&
-            !showTransient &&
-            primarySlot is IslandSlot.Notification
-        val isIncomingCallActive = allowLockDisplay &&
-            !landscapeBlocked &&
-            (hasIncomingCall || (primarySlot is IslandSlot.Call && primarySlot.activity.isIncoming))
-        val isPresentingHorizontalCard = isNotificationActive || expanded || isIncomingCallActive
-
-        val isFollowCameraLandscape = anchor.isLandscape &&
-            !landscapeBlocked &&
-            config.landscapeBehavior == IslandConfig.LANDSCAPE_FOLLOW_CAMERA
-        val isVerticalSidePill = isFollowCameraLandscape && !isPresentingHorizontalCard
-        val effectiveEdge = if (isVerticalSidePill) anchor.edge else IslandAnchorEdge.TOP_CENTER
+        val effectiveEdge = anchor.edge
         val gravity = resolveWindowGravity(effectiveEdge)
 
         val screenW = if (anchor.screenWidthPx > 0) anchor.screenWidthPx else resolveDisplayWidthPx()
         val screenH = if (anchor.screenHeightPx > 0) anchor.screenHeightPx else resolveDisplayHeightPx()
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        val screenWidthDp = (screenW / density).roundToInt()
-        val maxLandscapeCardDp = landscapeMaxCardWidthDp(screenWidthDp)
+        val portraitRefWidthDp = (minOf(screenW, screenH) / density).roundToInt()
 
         val hidden = !isScreenOn || !allowLockDisplay || landscapeBlocked ||
-            (isLocked && primarySlot == null) ||
+            (isLocked && primarySlot == null && !showVolumeHud) ||
             (!hasCharging && !showUnlock && transientSystem == null && primarySlot == null && visibleIdleWidget == null && config.hideWhenIdle)
-        val touchHidden = expanded || hidden || showCharging || showUnlock || showTransient
-        val showSplit = !touchHidden && config.enableSplitBubble && orderedSlots.size >= 2
+        val touchHidden = expanded || hidden || showCharging || showUnlock || (showTransient && !showVolumeHud)
+        val showSplit = !touchHidden && !showVolumeHud && config.enableSplitBubble && orderedSlots.size >= 2
 
-        val pillWidthDp: Int
-        val pillHeightDp: Int
-        if (isVerticalSidePill) {
-            val isVerticalIdle = !showCharging &&
-                !showUnlock &&
-                !showTransient &&
-                primarySlot == null &&
-                visibleIdleWidget == null
-            val baseW = VERTICAL_PILL_WIDTH_DP
-            val baseH = if (isVerticalIdle) VERTICAL_IDLE_HEIGHT_DP else VERTICAL_ACTIVE_HEIGHT_DP
-            pillWidthDp = if (showSplit) maxOf(baseW, SPLIT_BUBBLE_SIZE_DP) else baseW
-            pillHeightDp = if (showSplit) baseH + SPLIT_BUBBLE_GAP_DP + SPLIT_BUBBLE_SIZE_DP else baseH
+        val primaryWidthDp = when {
+            showVolumeHud -> VOLUME_PILL_WIDTH_DP.coerceAtMost((portraitRefWidthDp - 24).coerceAtLeast(200))
+            primarySlot != null -> compactSlotWidthDp(primarySlot, config, isLocked)
+            hasTouchIdleWidget -> compactIdleWidgetWidthDp(config)
+            else -> config.pillWidth
+        }
+        val pillWidthDp = if (showSplit) {
+            primaryWidthDp + SPLIT_BUBBLE_GAP_DP + SPLIT_BUBBLE_SIZE_DP
         } else {
-            val primaryWidthDp = when {
-                primarySlot != null -> horizontalCollapsedWidthDp(
-                    slot = primarySlot,
-                    config = config,
-                    isDeviceLocked = isLocked,
-                    isLandscape = anchor.isLandscape,
-                    maxLandscapeWidthDp = maxLandscapeCardDp,
-                )
-                hasTouchIdleWidget -> {
-                    val base = compactIdleWidgetWidthDp(config)
-                    if (anchor.isLandscape) minOf(base, maxLandscapeCardDp) else base
-                }
-                else -> if (anchor.isLandscape) LANDSCAPE_IDLE_WIDTH_DP else config.pillWidth
-            }
-            pillWidthDp = if (showSplit) {
-                primaryWidthDp + SPLIT_BUBBLE_GAP_DP + SPLIT_BUBBLE_SIZE_DP
-            } else {
-                primaryWidthDp
-            }
-            pillHeightDp = when {
-                primarySlot != null -> horizontalCollapsedHeightDp(primarySlot, config, anchor.isLandscape)
-                hasTouchIdleWidget -> if (anchor.isLandscape) 36 else maxOf(config.pillHeight, 38)
-                else -> if (anchor.isLandscape) LANDSCAPE_IDLE_HEIGHT_DP else config.pillHeight
-            }
+            primaryWidthDp
+        }
+        val pillHeightDp = when {
+            showVolumeHud -> VOLUME_PILL_HEIGHT_DP
+            primarySlot != null -> compactSlotHeightDp(primarySlot, config)
+            hasTouchIdleWidget -> maxOf(config.pillHeight, 38)
+            else -> config.pillHeight
         }
 
         val touchVisibility = if (touchHidden) View.GONE else View.VISIBLE
         val touchFlags = if (touchHidden) TOUCH_HIDDEN_FLAGS else TOUCH_ACTIVE_FLAGS
 
-        return when {
-            !anchor.isLandscape -> {
-                val touchW = if (touchHidden) 1 else dpToPx(pillWidthDp)
-                val touchH = if (touchHidden) 1 else dpToPx(pillHeightDp)
-                WindowGeometrySpec(
-                    gravity = gravity,
-                    visualX = 0,
-                    visualY = 0,
-                    visualWidth = screenW,
-                    visualHeight = dpToPx(VISUAL_WINDOW_HEIGHT_DP),
-                    visualCornerOffsetYDp = 0,
-                    touchX = if (touchHidden) 0 else dpToPx(config.offsetX),
-                    touchY = if (touchHidden) 0 else dpToPx(config.offsetY),
-                    touchWidth = touchW,
-                    touchHeight = touchH,
-                    touchFlags = touchFlags,
-                    touchVisibility = touchVisibility,
-                    anchorEdge = effectiveEdge,
-                    isLandscape = false,
-                    isVerticalSidePill = false,
-                    isPresentingHorizontalCard = isPresentingHorizontalCard,
-                    landscapeScreenWidthDp = 0,
-                )
-            }
-
-            isVerticalSidePill -> {
-                val minMarginPx = dpToPx(8)
-                val rawTouchW = dpToPx(pillWidthDp)
-                val rawTouchH = dpToPx(pillHeightDp)
-                val maxTouchY = (screenH - rawTouchH - minMarginPx).coerceAtLeast(minMarginPx)
-                val computedTouchY = (anchor.anchorY - rawTouchH / 2).coerceIn(minMarginPx, maxTouchY)
-
-                val visualWidth = if (settlingToVertical) {
-                    minOf(dpToPx(360), (screenW - anchor.anchorX - minMarginPx).coerceAtLeast(dpToPx(64)))
-                } else {
-                    dpToPx(64).coerceAtMost((screenW - anchor.anchorX).coerceAtLeast(dpToPx(44)))
-                }
-                val visualHeight = if (settlingToVertical) {
-                    minOf(dpToPx(240), (screenH - minMarginPx * 2).coerceAtLeast(rawTouchH + dpToPx(24)))
-                } else {
-                    maxOf(rawTouchH + dpToPx(24), dpToPx(140))
-                        .coerceAtMost((screenH - minMarginPx * 2).coerceAtLeast(rawTouchH))
-                }
-                val maxVisualY = (screenH - visualHeight - minMarginPx).coerceAtLeast(minMarginPx)
-                val visualY = (anchor.anchorY - visualHeight / 2).coerceIn(minMarginPx, maxVisualY)
-                val maxShiftPx = (visualHeight / 2 - rawTouchH / 2).coerceAtLeast(0)
-                val cornerOffsetYDp = ((anchor.anchorY - (visualY + visualHeight / 2))
-                    .coerceIn(-maxShiftPx, maxShiftPx) / density).roundToInt()
-
-                WindowGeometrySpec(
-                    gravity = gravity,
-                    visualX = anchor.anchorX,
-                    visualY = visualY,
-                    visualWidth = visualWidth,
-                    visualHeight = visualHeight,
-                    visualCornerOffsetYDp = cornerOffsetYDp,
-                    touchX = if (touchHidden) 0 else anchor.anchorX,
-                    touchY = if (touchHidden) 0 else computedTouchY,
-                    touchWidth = if (touchHidden) 1 else rawTouchW,
-                    touchHeight = if (touchHidden) 1 else rawTouchH,
-                    touchFlags = touchFlags,
-                    touchVisibility = touchVisibility,
-                    anchorEdge = effectiveEdge,
-                    isLandscape = true,
-                    isVerticalSidePill = true,
-                    isPresentingHorizontalCard = false,
-                    landscapeScreenWidthDp = screenWidthDp,
-                )
-            }
-
-            else -> {
-                val topMarginPx = dpToPx(LANDSCAPE_TOP_OFFSET_DP)
-                val visualWidth = (dpToPx(maxLandscapeCardDp) + dpToPx(32)).coerceAtMost(screenW)
-                val visualHeight = (screenH - dpToPx(16))
-                    .coerceAtMost(dpToPx(LANDSCAPE_VISUAL_WINDOW_HEIGHT_DP))
-                    .coerceAtLeast(dpToPx(200))
-                val touchW = if (touchHidden) 1 else dpToPx(pillWidthDp).coerceAtMost(screenW)
-                val touchH = if (touchHidden) 1 else dpToPx(pillHeightDp)
-
-                WindowGeometrySpec(
-                    gravity = gravity,
-                    visualX = 0,
-                    visualY = topMarginPx,
-                    visualWidth = visualWidth,
-                    visualHeight = visualHeight,
-                    visualCornerOffsetYDp = 0,
-                    touchX = 0,
-                    touchY = if (touchHidden) 0 else topMarginPx,
-                    touchWidth = touchW,
-                    touchHeight = touchH,
-                    touchFlags = touchFlags,
-                    touchVisibility = touchVisibility,
-                    anchorEdge = IslandAnchorEdge.TOP_CENTER,
-                    isLandscape = true,
-                    isVerticalSidePill = false,
-                    isPresentingHorizontalCard = isPresentingHorizontalCard,
-                    landscapeScreenWidthDp = screenWidthDp,
-                )
-            }
+        if (!anchor.isLandscape) {
+            return WindowGeometrySpec(
+                gravity = gravity,
+                visualX = 0,
+                visualY = 0,
+                visualWidth = screenW,
+                visualHeight = dpToPx(VISUAL_WINDOW_HEIGHT_DP),
+                touchX = if (touchHidden) 0 else dpToPx(config.offsetX),
+                touchY = if (touchHidden) 0 else dpToPx(config.offsetY),
+                touchWidth = if (touchHidden) 1 else dpToPx(pillWidthDp),
+                touchHeight = if (touchHidden) 1 else dpToPx(pillHeightDp),
+                touchFlags = touchFlags,
+                touchVisibility = touchVisibility,
+                anchorEdge = IslandAnchorEdge.TOP_CENTER,
+                isLandscape = false,
+                portraitRefWidthDp = portraitRefWidthDp,
+            )
         }
+
+        val xMarginPx = if (effectiveEdge == IslandAnchorEdge.TOP_CENTER) 0 else anchor.anchorX
+        val topMarginPx = dpToPx(LANDSCAPE_TOP_OFFSET_DP)
+        val expandedCardMaxPx = dpToPx((portraitRefWidthDp - 20).coerceIn(220, 366))
+        val availableWidthPx = (screenW - xMarginPx).coerceAtLeast(expandedCardMaxPx)
+        val visualWidth = minOf(
+            availableWidthPx,
+            maxOf(expandedCardMaxPx + dpToPx(64), dpToPx(VISUAL_WINDOW_HEIGHT_DP)),
+        )
+        val visualHeight = dpToPx(VISUAL_WINDOW_HEIGHT_DP)
+        val touchW = if (touchHidden) 1 else dpToPx(pillWidthDp).coerceAtMost(availableWidthPx)
+        val touchH = if (touchHidden) 1 else dpToPx(pillHeightDp)
+
+        return WindowGeometrySpec(
+            gravity = gravity,
+            visualX = xMarginPx,
+            visualY = topMarginPx,
+            visualWidth = visualWidth,
+            visualHeight = visualHeight,
+            touchX = if (touchHidden) 0 else xMarginPx,
+            touchY = if (touchHidden) 0 else topMarginPx,
+            touchWidth = touchW,
+            touchHeight = touchH,
+            touchFlags = touchFlags,
+            touchVisibility = touchVisibility,
+            anchorEdge = effectiveEdge,
+            isLandscape = true,
+            portraitRefWidthDp = portraitRefWidthDp,
+        )
     }
 
     private fun resolveDisplayWidthPx(
@@ -718,6 +622,25 @@ class IslandOverlayService : AccessibilityService() {
     ): Int {
         val metricsHeight = wm?.currentWindowMetrics?.bounds?.height() ?: 0
         return if (metricsHeight > 0) metricsHeight else resources.displayMetrics.heightPixels
+    }
+
+    private fun activeVolumeEvent(): SystemEventState.VolumeEvent? {
+        if (!isOverlayInteractive() || expandedState.value) return null
+        val config = IslandPreferences.getInstance(applicationContext).config.value
+        if (isLandscapeState.value && config.landscapeBehavior == IslandConfig.LANDSCAPE_HIDE) {
+            return null
+        }
+        val locked = isDeviceLocked.value
+        val allowLockDisplay = !locked || !config.hideCompletelyOnLockScreen
+        if (!allowLockDisplay) return null
+        if (chargingTracker?.chargingState?.value != null) return null
+        if (!locked && isUnlockAnimatingState.value) return null
+        val hasIncomingCall = liveActivityTracker?.activities?.value.orEmpty().any {
+            it is LiveActivityState.CallActivity && it.isIncoming
+        }
+        if (hasIncomingCall) return null
+        val transient = filterTransientSystemForLock(systemEventTracker?.transientEvent?.value, locked)
+        return transient as? SystemEventState.VolumeEvent
     }
 
     private fun isOverlayInteractive(): Boolean {
@@ -755,12 +678,14 @@ class IslandOverlayService : AccessibilityService() {
                         isDeviceLocked.value = true
                         expandedState.value = false
                         touchPhysics.value = IslandTouchPhysics()
+                        volumeEdgeOvershootState.value = 0f
                         swappedPrimarySlotIdState.value = null
                         mediaTracker?.setExpanded(false)
                         mediaTracker?.setDeviceLocked(true)
                         mediaTracker?.setSuspended(true)
                         notificationTracker?.setExpanded(false)
                         notificationTracker?.clearSensitiveOnLock()
+                        systemEventTracker?.setVolumeInteractionActive(false)
                         systemEventTracker?.clearTransientEvent()
                         idleWidgetTracker?.updateDeviceState(screenOn = false, unlocked = false)
                         if (activeTabState.value == IslandTab.NOTIFICATION) {
@@ -768,10 +693,6 @@ class IslandOverlayService : AccessibilityService() {
                         }
                         cancelPendingLockAttach()
                         detachLockWidgetImmediately()
-                        verticalSettleJob?.cancel()
-                        verticalSettleJob = null
-                        isSettlingToVerticalState.value = false
-                        lastLandscapeHorizontalCard = false
                         sleepNow()
                     }
 
@@ -1048,7 +969,6 @@ class IslandOverlayService : AccessibilityService() {
             media = initialMedia,
             idleWidget = initialIdleWidget,
             swappedPrimaryId = swappedPrimarySlotIdState.value,
-            settlingToVertical = false,
         )
         windowGeometryState.value = initialGeometry
         visualWindowWidthPx = initialGeometry.visualWidth
@@ -1108,6 +1028,7 @@ class IslandOverlayService : AccessibilityService() {
                     val idleWidgetSnapshot by idleWidgets.snapshot.collectAsStateWithLifecycle()
                     val idleWidgetMode by idleWidgets.activeMode.collectAsStateWithLifecycle()
                     val currentTouchPhysics by touchPhysics.collectAsStateWithLifecycle()
+                    val currentVolumeOvershoot by volumeEdgeOvershootState.collectAsStateWithLifecycle()
 
                     val showOnCurrentLockState = !deviceLocked || !config.hideCompletelyOnLockScreen
                     val landscapeBlocked = landscape && config.landscapeBehavior == IslandConfig.LANDSCAPE_HIDE
@@ -1124,11 +1045,10 @@ class IslandOverlayService : AccessibilityService() {
                         isLandscape = landscape,
                         isLandscapeAlertOnly = landscapeAlertOnly,
                         anchorEdge = currentGeometry.anchorEdge,
-                        isVerticalSidePill = currentGeometry.isVerticalSidePill,
-                        anchorCornerOffsetYDp = currentGeometry.visualCornerOffsetYDp,
-                        landscapeScreenWidthDp = currentGeometry.landscapeScreenWidthDp,
+                        portraitRefWidthDp = currentGeometry.portraitRefWidthDp,
                         isUnlockAnimating = isUnlockAnimating && !deviceLocked,
                         touchPhysics = currentTouchPhysics,
+                        volumeEdgeOvershoot = currentVolumeOvershoot,
                         charging = if (allowContent) activeCharging else null,
                         transientSystemEvent = if (allowContent) systemTransient else null,
                         ongoingSystemEvents = if (allowContent) systemOngoing else emptyList(),
@@ -1244,6 +1164,18 @@ class IslandOverlayService : AccessibilityService() {
         val dragThresholdPx = dpToPx(SWIPE_THRESHOLD_DP).toFloat()
         val maxPullXPx = dpToPx(MAX_JELLY_PULL_X_DP).toFloat()
         val maxPullYPx = dpToPx(MAX_JELLY_PULL_Y_DP).toFloat()
+        val touchSlopPx = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        val volumeIconZonePx = dpToPx(VOLUME_ICON_ZONE_DP).toFloat()
+        val volumeTrackStartPx = dpToPx(VOLUME_TRACK_START_DP).toFloat()
+        val volumeTrackEndMarginPx = dpToPx(VOLUME_TRACK_END_MARGIN_DP).toFloat()
+        val volumeOvershootMaxPx = dpToPx(44).toFloat().coerceAtLeast(1f)
+        var volumeGestureActive = false
+        var volumeStartedOnIcon = false
+        var volumeDragged = false
+        var volumeDownLocalX = 0f
+        var volumeActiveStream = AudioManager.STREAM_MUSIC
+        var volumeMaxSteps = 15
+        var lastDispatchedVolumeStep = -1
         var downX = 0f
         var downY = 0f
         var rawTouchDownX = 0f
@@ -1299,19 +1231,77 @@ class IslandOverlayService : AccessibilityService() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             filterTouchesWhenObscured = true
             visibility = initialGeometry.touchVisibility
-            setOnTouchListener { _, event ->
+            fun seekVolumeAtLocalX(viewWidth: Int, localX: Float) {
+                val trackEnd = (viewWidth.toFloat() - volumeTrackEndMarginPx)
+                    .coerceAtLeast(volumeTrackStartPx + 1f)
+                val trackWidth = (trackEnd - volumeTrackStartPx).coerceAtLeast(1f)
+                val rawFraction = (localX - volumeTrackStartPx) / trackWidth
+                val clampedFraction = rawFraction.coerceIn(0f, 1f)
+                val targetStep = (clampedFraction * volumeMaxSteps)
+                    .roundToInt()
+                    .coerceIn(0, volumeMaxSteps)
+                if (targetStep != lastDispatchedVolumeStep) {
+                    val updated = systemEventTracker?.setStreamVolumeFromUi(
+                        streamType = volumeActiveStream,
+                        targetStep = targetStep,
+                        fromTouchInteraction = true,
+                    ) == true
+                    if (updated) {
+                        lastDispatchedVolumeStep = targetStep
+                        performLightHaptic()
+                    }
+                }
+                volumeEdgeOvershootState.value = when {
+                    rawFraction < 0f ->
+                        ((localX - volumeTrackStartPx) / volumeOvershootMaxPx).coerceIn(-1f, 0f)
+                    rawFraction > 1f ->
+                        ((localX - trackEnd) / volumeOvershootMaxPx).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+            }
+            setOnTouchListener { view, event ->
                 if (!isOverlayInteractive()) {
+                    volumeGestureActive = false
+                    volumeEdgeOvershootState.value = 0f
+                    systemEventTracker?.setVolumeInteractionActive(false)
                     touchPhysics.value = IslandTouchPhysics()
                     return@setOnTouchListener false
                 }
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        val activeVol = activeVolumeEvent()
+                        if (activeVol != null) {
+                            volumeGestureActive = true
+                            volumeActiveStream = activeVol.streamType
+                            volumeMaxSteps = activeVol.maxVolume.coerceAtLeast(1)
+                            lastDispatchedVolumeStep = activeVol.currentVolume
+                            volumeDownLocalX = event.x
+                            volumeStartedOnIcon = event.x <= volumeIconZonePx
+                            volumeDragged = false
+                            touchPhysics.value = IslandTouchPhysics()
+                            systemEventTracker?.setVolumeInteractionActive(true)
+                            if (!volumeStartedOnIcon) {
+                                seekVolumeAtLocalX(view.width, event.x)
+                            }
+                            return@setOnTouchListener true
+                        }
+                        volumeGestureActive = false
+                        volumeEdgeOvershootState.value = 0f
                         rawTouchDownX = event.rawX
                         rawTouchDownY = event.rawY
                         touchPhysics.value = IslandTouchPhysics(isPressed = true, dragX = 0f, dragY = 0f)
                     }
 
                     MotionEvent.ACTION_MOVE -> {
+                        if (volumeGestureActive) {
+                            if (!volumeDragged && abs(event.x - volumeDownLocalX) > touchSlopPx * 0.6f) {
+                                volumeDragged = true
+                            }
+                            if (!volumeStartedOnIcon || volumeDragged) {
+                                seekVolumeAtLocalX(view.width, event.x)
+                            }
+                            return@setOnTouchListener true
+                        }
                         val rawDx = event.rawX - rawTouchDownX
                         val rawDy = event.rawY - rawTouchDownY
                         touchPhysics.value = IslandTouchPhysics(
@@ -1324,6 +1314,22 @@ class IslandOverlayService : AccessibilityService() {
                     MotionEvent.ACTION_UP,
                     MotionEvent.ACTION_CANCEL,
                     -> {
+                        if (volumeGestureActive) {
+                            if (event.actionMasked == MotionEvent.ACTION_UP &&
+                                volumeStartedOnIcon &&
+                                !volumeDragged
+                            ) {
+                                if (systemEventTracker?.toggleMuteStreamFromUi(volumeActiveStream) == true) {
+                                    performLightHaptic()
+                                }
+                            }
+                            volumeGestureActive = false
+                            volumeStartedOnIcon = false
+                            volumeDragged = false
+                            volumeEdgeOvershootState.value = 0f
+                            systemEventTracker?.setVolumeInteractionActive(false)
+                            return@setOnTouchListener true
+                        }
                         touchPhysics.value = IslandTouchPhysics()
                     }
                 }
@@ -1402,10 +1408,6 @@ class IslandOverlayService : AccessibilityService() {
             owner.setSleeping(true)
         }
 
-        verticalSettleJob?.cancel()
-        verticalSettleJob = null
-        isSettlingToVerticalState.value = false
-        lastLandscapeHorizontalCard = false
         lockWidgetObserverJob?.cancel()
         lockWidgetObserverJob = serviceScope.launch {
             WidgetPrefs.getInstance(applicationContext).lockConfig.collect {
@@ -1420,10 +1422,9 @@ class IslandOverlayService : AccessibilityService() {
                 expandedState,
                 swappedPrimarySlotIdState,
                 anchorState,
-                isSettlingToVerticalState,
-            ) { config, expanded, swappedSlotId, _, settlingToVertical ->
+            ) { config, expanded, swappedSlotId, _ ->
                 val resolvedAnchor = resolveIslandAnchor(config = config)
-                WindowUiState(config, expanded, swappedSlotId, resolvedAnchor, settlingToVertical)
+                WindowUiState(config, expanded, swappedSlotId, resolvedAnchor)
             }
             val notifLiveFlow = combine(
                 notifications.notificationState,
@@ -1476,7 +1477,6 @@ class IslandOverlayService : AccessibilityService() {
                     isScreenOn = dev.isScreenOn,
                     isLandscape = ui.anchor.isLandscape,
                     anchor = ui.anchor,
-                    settlingToVertical = ui.settlingToVertical,
                     expanded = ui.expanded,
                     swappedPrimarySlotId = ui.swappedPrimarySlotId,
                 )
@@ -1540,7 +1540,6 @@ class IslandOverlayService : AccessibilityService() {
                 isDeviceLocked = locked,
                 isLandscape = currentAnchor.isLandscape,
                 anchor = currentAnchor,
-                settlingToVertical = isSettlingToVerticalState.value,
                 expanded = expandedState.value,
                 swappedPrimarySlotId = swappedPrimarySlotIdState.value,
             ),
@@ -1579,6 +1578,27 @@ class IslandOverlayService : AccessibilityService() {
             }
         }
         lastHasIncomingCall = hasIncomingCall
+
+        val volumeTransient = snapshot.transientSystem as? SystemEventState.VolumeEvent
+        if (volumeTransient != null &&
+            !hasIncomingCall &&
+            !landscapeBlocked &&
+            snapshot.isScreenOn
+        ) {
+            if (volumeTransient.sequenceId != lastVolumeSequenceId) {
+                lastVolumeSequenceId = volumeTransient.sequenceId
+                if (expandedState.value && !snapshot.inlineReplyActive) {
+                    setExpanded(false, syncNow = false)
+                }
+            }
+        } else {
+            if (volumeEdgeOvershootState.value != 0f) {
+                volumeEdgeOvershootState.value = 0f
+            }
+            if (landscapeBlocked || !snapshot.isScreenOn || hasIncomingCall || volumeTransient == null) {
+                systemEventTracker?.setVolumeInteractionActive(false)
+            }
+        }
 
         val nextNotif = snapshot.notification
         val nextKey = nextNotif?.key
@@ -1647,48 +1667,6 @@ class IslandOverlayService : AccessibilityService() {
         }
 
         val expandedNow = expandedState.value
-        val provisionalGeometry = resolveWindowGeometry(
-            config = snapshot.config,
-            anchor = currentAnchor,
-            expanded = expandedNow,
-            isScreenOn = snapshot.isScreenOn,
-            isLocked = snapshot.isDeviceLocked,
-            isUnlockAnimating = snapshot.isUnlockAnimating,
-            hasCharging = snapshot.hasCharging,
-            transientSystem = snapshot.transientSystem,
-            ongoingSystem = snapshot.ongoingSystem,
-            notification = nextNotif,
-            liveActivities = snapshot.liveActivities,
-            media = snapshot.media,
-            idleWidget = snapshot.idleWidget,
-            swappedPrimaryId = swappedPrimarySlotIdState.value,
-            settlingToVertical = snapshot.settlingToVertical,
-        )
-        val nowHorizontalInFollowMode = snapshot.isLandscape &&
-            snapshot.config.landscapeBehavior == IslandConfig.LANDSCAPE_FOLLOW_CAMERA &&
-            provisionalGeometry.isPresentingHorizontalCard
-        val transitionedFromHorizontalToVertical = lastLandscapeHorizontalCard &&
-            snapshot.isLandscape &&
-            snapshot.config.landscapeBehavior == IslandConfig.LANDSCAPE_FOLLOW_CAMERA &&
-            !provisionalGeometry.isPresentingHorizontalCard
-        if (transitionedFromHorizontalToVertical) {
-            isSettlingToVerticalState.value = true
-            verticalSettleJob?.cancel()
-            verticalSettleJob = serviceScope.launch {
-                delay(VERTICAL_SETTLE_DURATION_MS)
-                isSettlingToVerticalState.value = false
-                verticalSettleJob = null
-                syncOverlayFromCurrentState(forceLayoutUpdate = true)
-            }
-        } else if (!snapshot.isLandscape || nowHorizontalInFollowMode) {
-            verticalSettleJob?.cancel()
-            verticalSettleJob = null
-            if (isSettlingToVerticalState.value) {
-                isSettlingToVerticalState.value = false
-            }
-        }
-        lastLandscapeHorizontalCard = nowHorizontalInFollowMode
-
         val geometry = resolveWindowGeometry(
             config = snapshot.config,
             anchor = currentAnchor,
@@ -1704,7 +1682,6 @@ class IslandOverlayService : AccessibilityService() {
             media = snapshot.media,
             idleWidget = snapshot.idleWidget,
             swappedPrimaryId = swappedPrimarySlotIdState.value,
-            settlingToVertical = isSettlingToVerticalState.value,
         )
         val geometryChanged = windowGeometryState.value != geometry
         if (geometryChanged) {
@@ -2118,16 +2095,15 @@ class IslandOverlayService : AccessibilityService() {
 
     private fun isTapOnSplitBubble(localX: Float, localY: Float): Boolean {
         val view = touchView ?: return false
-        if (windowGeometryState.value.isVerticalSidePill) {
-            val heightPx = view.height
-            if (heightPx <= 0) return false
-            val bubbleHitHeightPx = dpToPx(SPLIT_BUBBLE_SIZE_DP + SPLIT_BUBBLE_GAP_DP / 2)
-            return localY >= (heightPx - bubbleHitHeightPx)
-        }
         val widthPx = view.width
         if (widthPx <= 0) return false
         val bubbleHitWidthPx = dpToPx(SPLIT_BUBBLE_SIZE_DP + SPLIT_BUBBLE_GAP_DP / 2)
-        return localX >= (widthPx - bubbleHitWidthPx)
+        val geo = windowGeometryState.value
+        return if (geo.isLandscape && geo.anchorEdge == IslandAnchorEdge.RIGHT_CUTOUT) {
+            localX <= bubbleHitWidthPx
+        } else {
+            localX >= (widthPx - bubbleHitWidthPx)
+        }
     }
 
     private fun swapPrimaryAndSecondary() {
@@ -2500,10 +2476,6 @@ class IslandOverlayService : AccessibilityService() {
     }
 
     private fun detachOverlay() {
-        verticalSettleJob?.cancel()
-        verticalSettleJob = null
-        isSettlingToVerticalState.value = false
-        lastLandscapeHorizontalCard = false
         lockWidgetObserverJob?.cancel()
         lockWidgetObserverJob = null
         awaitingScreenOnAttachDelay = false
@@ -2517,6 +2489,8 @@ class IslandOverlayService : AccessibilityService() {
         peekJob = null
         expandedState.value = false
         touchPhysics.value = IslandTouchPhysics()
+        volumeEdgeOvershootState.value = 0f
+        systemEventTracker?.setVolumeInteractionActive(false)
         mediaTracker?.setExpanded(false)
         notificationTracker?.setExpanded(false)
 
@@ -2568,7 +2542,6 @@ class IslandOverlayService : AccessibilityService() {
         val expanded: Boolean,
         val swappedPrimarySlotId: String?,
         val anchor: IslandAnchorState,
-        val settlingToVertical: Boolean,
     )
 
     private data class WindowGeometrySpec(
@@ -2577,7 +2550,6 @@ class IslandOverlayService : AccessibilityService() {
         val visualY: Int = 0,
         val visualWidth: Int = WindowManager.LayoutParams.MATCH_PARENT,
         val visualHeight: Int = 0,
-        val visualCornerOffsetYDp: Int = 0,
         val touchX: Int = 0,
         val touchY: Int = 0,
         val touchWidth: Int = 1,
@@ -2586,9 +2558,7 @@ class IslandOverlayService : AccessibilityService() {
         val touchVisibility: Int = View.GONE,
         val anchorEdge: IslandAnchorEdge = IslandAnchorEdge.TOP_CENTER,
         val isLandscape: Boolean = false,
-        val isVerticalSidePill: Boolean = false,
-        val isPresentingHorizontalCard: Boolean = false,
-        val landscapeScreenWidthDp: Int = 0,
+        val portraitRefWidthDp: Int = 0,
     )
 
     private data class NotifLiveState(
@@ -2620,7 +2590,6 @@ class IslandOverlayService : AccessibilityService() {
         val isDeviceLocked: Boolean,
         val isLandscape: Boolean,
         val anchor: IslandAnchorState,
-        val settlingToVertical: Boolean = false,
         val expanded: Boolean,
         val swappedPrimarySlotId: String?,
     )
@@ -2717,8 +2686,6 @@ class IslandOverlayService : AccessibilityService() {
         }
 
         private const val VISUAL_WINDOW_HEIGHT_DP = 420
-        private const val LANDSCAPE_VISUAL_WINDOW_HEIGHT_DP = 340
-        private const val VERTICAL_SETTLE_DURATION_MS = 420L
         private const val PEEK_FOCUS_MS = 10_000L
         private const val UNLOCK_ANIMATION_DURATION_MS = 750L
         private const val HIDE_SLEEP_DELAY_MS = 560L

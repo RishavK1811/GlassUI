@@ -37,6 +37,24 @@ sealed interface SystemEventState {
     ) : SystemEventState
 
     @Immutable
+    data class VolumeEvent(
+        val streamType: Int,
+        val currentVolume: Int,
+        val maxVolume: Int,
+        val previousVolume: Int,
+        val isMuted: Boolean = currentVolume <= 0,
+        val edgeBounceSignal: Int = 0,
+        val sequenceId: Long = 0L,
+    ) : SystemEventState {
+        val fraction: Float
+            get() = if (maxVolume > 0) {
+                (currentVolume.toFloat() / maxVolume.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+    }
+
+    @Immutable
     data class FlashlightEvent(
         val isOn: Boolean,
     ) : SystemEventState

@@ -98,10 +98,9 @@ import com.rishav.glassui.core.glass.PillMorphState
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 enum class IslandTab {
     MUSIC,
@@ -148,7 +147,11 @@ private sealed interface CompactSlotSnapshot {
     }
 
     data class TransientSystem(val event: SystemEventState) : CompactSlotSnapshot {
-        override val contentKey: String = "SYS:$event"
+        override val contentKey: String = if (event is SystemEventState.VolumeEvent) {
+            "SYS:VOLUME"
+        } else {
+            "SYS:$event"
+        }
     }
 
     data class Slot(val slot: IslandSlot) : CompactSlotSnapshot {
@@ -189,7 +192,13 @@ internal fun filterTransientSystemForLock(
 ): SystemEventState? {
     if (event == null) return null
     if (!isDeviceLocked) return event
-    return if (event is SystemEventState.LowBatteryEvent) event else null
+    return if (event is SystemEventState.LowBatteryEvent ||
+        event is SystemEventState.VolumeEvent
+    ) {
+        event
+    } else {
+        null
+    }
 }
 
 internal fun filterOngoingSystemForLock(
@@ -213,12 +222,6 @@ private val ArtFallbackBrush = Brush.linearGradient(
 internal const val SPLIT_BUBBLE_GAP_DP = 8
 internal const val SPLIT_BUBBLE_SIZE_DP = 38
 internal const val LANDSCAPE_TOP_OFFSET_DP = 8
-internal const val VERTICAL_PILL_WIDTH_DP = 36
-internal const val VERTICAL_IDLE_HEIGHT_DP = 88
-internal const val VERTICAL_ACTIVE_HEIGHT_DP = 118
-internal const val LANDSCAPE_IDLE_WIDTH_DP = 124
-internal const val LANDSCAPE_IDLE_HEIGHT_DP = 34
-internal const val LANDSCAPE_MAX_CARD_WIDTH_DP = 340
 
 internal fun resolveOrderedIslandSlots(
     notification: IslandNotificationState?,
@@ -311,54 +314,6 @@ internal fun compactSlotHeightDp(
     null -> config.pillHeight
 }
 
-internal fun landscapeMaxCardWidthDp(screenWidthDp: Int): Int =
-    minOf(LANDSCAPE_MAX_CARD_WIDTH_DP, (screenWidthDp * 0.58f).roundToInt()).coerceAtLeast(220)
-
-internal fun horizontalCollapsedWidthDp(
-    slot: IslandSlot?,
-    config: IslandConfig,
-    isDeviceLocked: Boolean,
-    isLandscape: Boolean,
-    maxLandscapeWidthDp: Int,
-): Int {
-    val base = when (slot) {
-        is IslandSlot.Call -> compactLiveWidthDp(slot.activity, isDeviceLocked)
-        is IslandSlot.Notification -> {
-            val raw = compactNotificationWidthDp(
-                isOtp = slot.state.isOtp,
-                groupCount = slot.state.groupCount,
-                isDeviceLocked = isDeviceLocked,
-            )
-            if (isLandscape && !isDeviceLocked) {
-                maxOf(raw, minOf(312, maxLandscapeWidthDp))
-            } else {
-                raw
-            }
-        }
-        is IslandSlot.Live -> compactLiveWidthDp(slot.activity, isDeviceLocked)
-        is IslandSlot.SystemOngoing -> compactSystemEventWidthDp(slot.event)
-        is IslandSlot.Media -> compactMusicWidthDp(config)
-        null -> if (isLandscape) LANDSCAPE_IDLE_WIDTH_DP else config.pillWidth
-    }
-    return if (isLandscape) base.coerceAtMost(maxLandscapeWidthDp) else base
-}
-
-internal fun horizontalCollapsedHeightDp(
-    slot: IslandSlot?,
-    config: IslandConfig,
-    isLandscape: Boolean,
-): Int {
-    if (!isLandscape) return compactSlotHeightDp(slot, config)
-    return when (slot) {
-        is IslandSlot.Call,
-        is IslandSlot.Live,
-        is IslandSlot.SystemOngoing,
-        is IslandSlot.Notification -> maxOf(config.pillHeight, 38)
-        is IslandSlot.Media -> 36
-        null -> LANDSCAPE_IDLE_HEIGHT_DP
-    }
-}
-
 @Composable
 fun IslandPillContent(
     config: IslandConfig,
@@ -370,11 +325,10 @@ fun IslandPillContent(
     isLandscape: Boolean = false,
     isLandscapeAlertOnly: Boolean = false,
     anchorEdge: IslandAnchorEdge = IslandAnchorEdge.TOP_CENTER,
-    isVerticalSidePill: Boolean = false,
-    anchorCornerOffsetYDp: Int = 0,
-    landscapeScreenWidthDp: Int = 0,
+    portraitRefWidthDp: Int = 0,
     isUnlockAnimating: Boolean = false,
     touchPhysics: IslandTouchPhysics = IslandTouchPhysics(),
+    volumeEdgeOvershoot: Float = 0f,
     charging: ChargingEventState? = null,
     transientSystemEvent: SystemEventState? = null,
     ongoingSystemEvents: List<SystemEventState> = emptyList(),
@@ -410,16 +364,15 @@ fun IslandPillContent(
 ) {
     if (isDeviceLocked && config.hideCompletelyOnLockScreen) return
     if (isLandscape && config.landscapeBehavior == IslandConfig.LANDSCAPE_HIDE) return
-    val effectiveAnchorEdge = if (isVerticalSidePill) anchorEdge else IslandAnchorEdge.TOP_CENTER
-    val outerAlignment = when (effectiveAnchorEdge) {
-        IslandAnchorEdge.LEFT_CUTOUT -> Alignment.CenterStart
-        IslandAnchorEdge.RIGHT_CUTOUT -> Alignment.CenterEnd
-        IslandAnchorEdge.TOP_CENTER -> Alignment.TopCenter
+    val outerAlignment = when {
+        !isLandscape || anchorEdge == IslandAnchorEdge.TOP_CENTER -> Alignment.TopCenter
+        anchorEdge == IslandAnchorEdge.LEFT_CUTOUT -> Alignment.TopStart
+        else -> Alignment.TopEnd
     }
-    val anchorTransformOrigin = when (effectiveAnchorEdge) {
-        IslandAnchorEdge.LEFT_CUTOUT -> TransformOrigin(0.0f, 0.5f)
-        IslandAnchorEdge.RIGHT_CUTOUT -> TransformOrigin(1.0f, 0.5f)
-        IslandAnchorEdge.TOP_CENTER -> TransformOrigin(0.5f, 0.0f)
+    val anchorTransformOrigin = when {
+        !isLandscape || anchorEdge == IslandAnchorEdge.TOP_CENTER -> TransformOrigin(0.5f, 0.0f)
+        anchorEdge == IslandAnchorEdge.LEFT_CUTOUT -> TransformOrigin(0.0f, 0.0f)
+        else -> TransformOrigin(1.0f, 0.0f)
     }
     val haptic = LocalHapticFeedback.current
     val visibleTransientSystem = filterTransientSystemForLock(transientSystemEvent, isDeviceLocked)
@@ -438,8 +391,9 @@ fun IslandPillContent(
     )
     val primarySlot = orderedSlots.firstOrNull()
     val secondarySlot = orderedSlots.getOrNull(1)
-    val hasActiveCall = primarySlot is IslandSlot.Call ||
+    val hasIncomingCall = (primarySlot as? IslandSlot.Call)?.activity?.isIncoming == true ||
         liveActivities.any { it is LiveActivityState.CallActivity && it.isIncoming }
+    val hasActiveCall = primarySlot is IslandSlot.Call || hasIncomingCall
 
     val isShowingCharging = charging != null && !expanded
     val isShowingUnlock = !isShowingCharging &&
@@ -447,9 +401,11 @@ fun IslandPillContent(
         isUnlockAnimating &&
         !isDeviceLocked &&
         !expanded
+    val isVolumeTransient = visibleTransientSystem is SystemEventState.VolumeEvent
     val isShowingTransientSystem = !isShowingCharging &&
         !isShowingUnlock &&
-        !hasActiveCall &&
+        !hasIncomingCall &&
+        (!hasActiveCall || isVolumeTransient) &&
         visibleTransientSystem != null &&
         !expanded
 
@@ -536,72 +492,52 @@ fun IslandPillContent(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = outerAlignment,
     ) {
-        val screenWidthDp = maxWidth
-        val configScreenWidthDp = LocalConfiguration.current.screenWidthDp.dp
-        val fullLandscapeWidthDp = when {
-            landscapeScreenWidthDp > 0 -> landscapeScreenWidthDp.dp
-            else -> maxOf(screenWidthDp, configScreenWidthDp)
-        }
-        val maxLandscapeCardIntDp = landscapeMaxCardWidthDp(fullLandscapeWidthDp.value.roundToInt())
-        val expandedWidth = if (isLandscape) {
-            minOf(LANDSCAPE_MAX_CARD_WIDTH_DP.dp, fullLandscapeWidthDp * 0.58f)
-                .coerceAtMost(screenWidthDp)
-                .coerceAtLeast(minOf(220.dp, screenWidthDp))
+        val windowMaxWidthDp = maxWidth
+        val configuration = LocalConfiguration.current
+        val portraitReferenceDp = if (portraitRefWidthDp > 0) {
+            portraitRefWidthDp.dp
         } else {
-            (screenWidthDp - 20.dp).coerceAtMost(366.dp).coerceAtLeast(220.dp)
+            minOf(configuration.screenWidthDp, configuration.screenHeightDp).dp
         }
-        val chargingWidth = 256.dp.coerceAtMost((screenWidthDp - 28.dp).coerceAtLeast(160.dp))
+        val referenceWidthDp = if (isLandscape) portraitReferenceDp else windowMaxWidthDp
+        val expandedWidth = (referenceWidthDp - 20.dp)
+            .coerceAtMost(366.dp)
+            .coerceAtLeast(220.dp)
+            .coerceAtMost(windowMaxWidthDp)
+        val chargingWidth = 256.dp
+            .coerceAtMost((referenceWidthDp - 28.dp).coerceAtLeast(160.dp))
+            .coerceAtMost(windowMaxWidthDp)
 
-        val isVerticalIdle = isVerticalSidePill &&
-            !isShowingCharging &&
-            !isShowingUnlock &&
-            !isShowingTransientSystem &&
-            primarySlot == null &&
-            !isShowingIdleWidget
-
-        val collapsedWidth = if (isVerticalSidePill) {
-            VERTICAL_PILL_WIDTH_DP.dp
-        } else {
-            when {
-                isShowingCharging || (hidden && cachedCharging != null) -> chargingWidth
-                isShowingUnlock -> UNLOCK_PILL_WIDTH_DP.dp
-                isShowingTransientSystem -> visibleTransientSystem?.let {
-                    val base = compactSystemEventWidthDp(it)
-                    if (isLandscape) minOf(base, maxLandscapeCardIntDp).dp else base.dp
-                } ?: if (isLandscape) LANDSCAPE_IDLE_WIDTH_DP.dp else config.pillWidth.dp
-                primarySlot != null -> horizontalCollapsedWidthDp(
-                    slot = primarySlot,
-                    config = config,
-                    isDeviceLocked = isDeviceLocked,
-                    isLandscape = isLandscape,
-                    maxLandscapeWidthDp = maxLandscapeCardIntDp,
-                ).dp
-                isShowingIdleWidget -> {
-                    val base = compactIdleWidgetWidthDp(config)
-                    if (isLandscape) minOf(base, maxLandscapeCardIntDp).dp else base.dp
-                }
-                hidden && cachedTransientSystem != null -> {
-                    val base = compactSystemEventWidthDp(cachedTransientSystem!!)
-                    if (isLandscape) minOf(base, maxLandscapeCardIntDp).dp else base.dp
-                }
-                else -> if (isLandscape) LANDSCAPE_IDLE_WIDTH_DP.dp else config.pillWidth.dp
+        val isVolumeBanner = (isShowingTransientSystem && visibleTransientSystem is SystemEventState.VolumeEvent) ||
+            (hidden && cachedTransientSystem is SystemEventState.VolumeEvent)
+        val volumePillWidthDp = VOLUME_PILL_WIDTH_DP.dp
+            .coerceAtMost((referenceWidthDp - 24.dp).coerceAtLeast(200.dp))
+            .coerceAtMost(windowMaxWidthDp)
+        val collapsedWidth = when {
+            isShowingCharging || (hidden && cachedCharging != null) -> chargingWidth
+            isShowingUnlock -> UNLOCK_PILL_WIDTH_DP.dp
+            isShowingTransientSystem -> if (visibleTransientSystem is SystemEventState.VolumeEvent) {
+                volumePillWidthDp
+            } else {
+                compactSystemEventWidthDp(visibleTransientSystem!!).dp
             }
+            primarySlot != null -> compactSlotWidthDp(primarySlot, config, isDeviceLocked).dp
+            isShowingIdleWidget -> compactIdleWidgetWidthDp(config).dp
+            hidden && cachedTransientSystem != null -> if (cachedTransientSystem is SystemEventState.VolumeEvent) {
+                volumePillWidthDp
+            } else {
+                compactSystemEventWidthDp(cachedTransientSystem!!).dp
+            }
+            else -> config.pillWidth.dp
         }
-        val collapsedHeight = if (isVerticalSidePill) {
-            if (isVerticalIdle) VERTICAL_IDLE_HEIGHT_DP.dp else VERTICAL_ACTIVE_HEIGHT_DP.dp
-        } else {
-            when {
-                isShowingCharging || (hidden && cachedCharging != null) -> 38.dp
-                isShowingUnlock -> UNLOCK_PILL_HEIGHT_DP.dp
-                isShowingTransientSystem -> maxOf(config.pillHeight, 38).dp
-                primarySlot != null -> horizontalCollapsedHeightDp(
-                    slot = primarySlot,
-                    config = config,
-                    isLandscape = isLandscape,
-                ).dp
-                isShowingIdleWidget -> if (isLandscape) 36.dp else maxOf(config.pillHeight, 38).dp
-                else -> if (isLandscape) LANDSCAPE_IDLE_HEIGHT_DP.dp else config.pillHeight.dp
-            }
+        val collapsedHeight = when {
+            isShowingCharging || (hidden && cachedCharging != null) -> 38.dp
+            isShowingUnlock -> UNLOCK_PILL_HEIGHT_DP.dp
+            isVolumeBanner -> VOLUME_PILL_HEIGHT_DP.dp
+            isShowingTransientSystem -> maxOf(config.pillHeight, 38).dp
+            primarySlot != null -> compactSlotHeightDp(primarySlot, config).dp
+            isShowingIdleWidget -> maxOf(config.pillHeight, 38).dp
+            else -> config.pillHeight.dp
         }
 
         val expandedHeight = when {
@@ -654,6 +590,32 @@ fun IslandPillContent(
 
         val pulseScaleX = remember { Animatable(1f) }
         val pulseScaleY = remember { Animatable(1f) }
+        val isShowingVolume = isShowingTransientSystem && visibleTransientSystem is SystemEventState.VolumeEvent
+        val volumeEvent = visibleTransientSystem as? SystemEventState.VolumeEvent
+        val hwEdgeBounce = remember { Animatable(0f) }
+        val volumeEdgeSignal = if (isShowingVolume) volumeEvent?.edgeBounceSignal ?: 0 else 0
+        val volumeIsAtMin = (volumeEvent?.currentVolume ?: 1) <= 0
+        LaunchedEffect(volumeEdgeSignal, isShowingVolume) {
+            if (!isShowingVolume) {
+                if (hwEdgeBounce.value != 0f) hwEdgeBounce.snapTo(0f)
+                return@LaunchedEffect
+            }
+            if (volumeEdgeSignal > 0) {
+                val dir = if (volumeIsAtMin) -1f else 1f
+                hwEdgeBounce.animateTo(
+                    targetValue = dir * 0.85f,
+                    animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
+                )
+                hwEdgeBounce.animateTo(0f, animationSpec = pulseSpec)
+            }
+        }
+        val smoothDragOvershoot by animateFloatAsState(
+            targetValue = if (isShowingVolume) volumeEdgeOvershoot.coerceIn(-1f, 1f) else 0f,
+            animationSpec = spring(dampingRatio = 0.62f, stiffness = 380f),
+            label = "volumeDragOvershoot",
+        )
+        val combinedVolumeOvershoot = (smoothDragOvershoot + hwEdgeBounce.value).coerceIn(-1.2f, 1.2f)
+        val rubberDensity = LocalDensity.current
         val currentNotifSeq = if (isShowingNotification) activeNotif.alertSequenceId else -1L
         var lastSeenNotifSeq by remember { mutableLongStateOf(-1L) }
         LaunchedEffect(currentNotifSeq) {
@@ -738,7 +700,7 @@ fun IslandPillContent(
             }
         }
 
-        val isSideAnchored = effectiveAnchorEdge != IslandAnchorEdge.TOP_CENTER
+        val isSideAnchored = isLandscape && anchorEdge != IslandAnchorEdge.TOP_CENTER
         val effectiveOffsetX = if (isLandscape) 0 else config.offsetX
         val effectiveOffsetY = if (isLandscape) 0 else config.offsetY
 
@@ -755,12 +717,8 @@ fun IslandPillContent(
             )
         }
 
-        val containerModifier = if (isSideAnchored) {
-            if (!expanded && anchorCornerOffsetYDp != 0) {
-                Modifier.offset { IntOffset(0, anchorCornerOffsetYDp.dp.roundToPx()) }
-            } else {
-                Modifier
-            }
+        val containerModifier = if (isLandscape) {
+            Modifier
         } else {
             Modifier
                 .padding(top = effectiveOffsetY.dp)
@@ -819,9 +777,19 @@ fun IslandPillContent(
                     expandedCornerRadius = effectiveExpandedCorner,
                     canSwipeHorizontal = canSwipeHoriz,
                     modifier = Modifier.graphicsLayer {
+                        val mag = abs(combinedVolumeOvershoot)
+                        val rubberScaleX = 1f + mag * 0.042f
+                        val rubberScaleY = 1f - mag * 0.020f
+                        val rawShiftPx = combinedVolumeOvershoot * with(rubberDensity) { 4.5.dp.toPx() }
+                        val clampedShiftPx = when {
+                            !isLandscape || anchorEdge == IslandAnchorEdge.TOP_CENTER -> rawShiftPx
+                            anchorEdge == IslandAnchorEdge.LEFT_CUTOUT -> rawShiftPx.coerceAtLeast(0f)
+                            else -> rawShiftPx.coerceAtMost(0f)
+                        }
                         transformOrigin = anchorTransformOrigin
-                        scaleX = pulseScaleX.value
-                        scaleY = pulseScaleY.value
+                        translationX = clampedShiftPx
+                        scaleX = pulseScaleX.value * rubberScaleX
+                        scaleY = pulseScaleY.value * rubberScaleY
                     },
                     expandWidthDpSpec = expandWidthSpec,
                     expandHeightDpSpec = expandHeightSpec,
@@ -872,98 +840,89 @@ fun IslandPillContent(
                     },
                     onHorizontalSwipe = onHorizontalSwipe,
                     collapsedContent = {
-                        if (isVerticalSidePill) {
-                            VerticalBezelPillContent(
-                                target = compactTarget,
-                                isScreenOn = isScreenOn,
-                                isDeviceLocked = isDeviceLocked,
-                                staticWaveform = config.staticWaveform,
-                            )
-                        } else {
-                            AnimatedContent(
-                                targetState = compactTarget,
-                                contentKey = { it.contentKey },
-                                transitionSpec = {
-                                    val dir = if (slideDirection >= 0) 1 else -1
-                                    val enterTransition = if (targetState is CompactSlotSnapshot.Idle) {
-                                        fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing))
-                                    } else {
-                                        fadeIn(
-                                            tween(durationMillis = 220, delayMillis = 45, easing = FastOutSlowInEasing),
-                                        ) + scaleIn(
-                                            tween(durationMillis = 220, delayMillis = 45, easing = FastOutSlowInEasing),
-                                            initialScale = 0.92f,
-                                            transformOrigin = anchorTransformOrigin,
-                                        )
-                                    }
-                                    val exitTransition = if (targetState is CompactSlotSnapshot.Idle) {
-                                        fadeOut(
-                                            tween(durationMillis = 170, easing = FastOutSlowInEasing),
-                                        ) + scaleOut(
-                                            tween(durationMillis = 170, easing = FastOutSlowInEasing),
-                                            targetScale = 0.85f,
-                                            transformOrigin = anchorTransformOrigin,
-                                        )
-                                    } else {
-                                        fadeOut(
-                                            tween(durationMillis = 110, easing = FastOutLinearInEasing),
-                                        ) + scaleOut(
-                                            tween(durationMillis = 110, easing = FastOutLinearInEasing),
-                                            targetScale = 0.90f,
-                                        )
-                                    }
-                                    if (initialState !is CompactSlotSnapshot.Idle &&
-                                        targetState !is CompactSlotSnapshot.Idle &&
-                                        initialState.contentKey != targetState.contentKey
-                                    ) {
-                                        (enterTransition + slideInHorizontally(slideOffsetSpec) { w -> -dir * (w / 3) }) togetherWith
-                                            (exitTransition + slideOutHorizontally(slideOffsetSpec) { w -> dir * (w / 3) })
-                                    } else {
-                                        enterTransition togetherWith exitTransition
-                                    }
-                                },
-                                label = "compactSlotSlide",
-                            ) { target ->
-                                when (target) {
-                                    is CompactSlotSnapshot.Charging -> ChargingPillContent(state = target.state)
-                                    CompactSlotSnapshot.Unlock -> UnlockAnimationPillContent()
-                                    is CompactSlotSnapshot.TransientSystem -> CollapsedSystemEventPill(event = target.event)
-                                    is CompactSlotSnapshot.Slot -> when (val slot = target.slot) {
-                                        is IslandSlot.Call -> CollapsedLiveActivityPill(
-                                            activity = slot.activity,
-                                            isScreenOn = isScreenOn,
-                                            isDeviceLocked = isDeviceLocked,
-                                        )
-                                        is IslandSlot.Live -> CollapsedLiveActivityPill(
-                                            activity = slot.activity,
-                                            isScreenOn = isScreenOn,
-                                            isDeviceLocked = isDeviceLocked,
-                                        )
-                                        is IslandSlot.SystemOngoing -> CollapsedSystemEventPill(
-                                            event = slot.event,
-                                        )
-                                        is IslandSlot.Notification -> NotificationCrossGlide(
-                                            notification = slot.state,
-                                        ) { notifItem, animateInitialReveal ->
-                                            CollapsedNotificationBody(
-                                                notification = notifItem,
-                                                isDeviceLocked = isDeviceLocked,
-                                                animateInitialReveal = animateInitialReveal,
-                                            )
-                                        }
-                                        is IslandSlot.Media -> CollapsedMediaBody(
-                                            media = slot.state,
-                                            isScreenOn = isScreenOn,
-                                            staticWaveform = config.staticWaveform,
-                                        )
-                                    }
-                                    is CompactSlotSnapshot.IdleWidget -> CollapsedIdleWidgetPill(
-                                        snapshot = target.snapshot,
-                                        mode = target.mode,
-                                        config = config,
+                        AnimatedContent(
+                            targetState = compactTarget,
+                            contentKey = { it.contentKey },
+                            transitionSpec = {
+                                val dir = if (slideDirection >= 0) 1 else -1
+                                val enterTransition = if (targetState is CompactSlotSnapshot.Idle) {
+                                    fadeIn(tween(durationMillis = 120, easing = FastOutSlowInEasing))
+                                } else {
+                                    fadeIn(
+                                        tween(durationMillis = 220, delayMillis = 45, easing = FastOutSlowInEasing),
+                                    ) + scaleIn(
+                                        tween(durationMillis = 220, delayMillis = 45, easing = FastOutSlowInEasing),
+                                        initialScale = 0.92f,
+                                        transformOrigin = anchorTransformOrigin,
                                     )
-                                    CompactSlotSnapshot.Idle -> Unit
                                 }
+                                val exitTransition = if (targetState is CompactSlotSnapshot.Idle) {
+                                    fadeOut(
+                                        tween(durationMillis = 170, easing = FastOutSlowInEasing),
+                                    ) + scaleOut(
+                                        tween(durationMillis = 170, easing = FastOutSlowInEasing),
+                                        targetScale = 0.85f,
+                                        transformOrigin = anchorTransformOrigin,
+                                    )
+                                } else {
+                                    fadeOut(
+                                        tween(durationMillis = 110, easing = FastOutLinearInEasing),
+                                    ) + scaleOut(
+                                        tween(durationMillis = 110, easing = FastOutLinearInEasing),
+                                        targetScale = 0.90f,
+                                    )
+                                }
+                                if (initialState !is CompactSlotSnapshot.Idle &&
+                                    targetState !is CompactSlotSnapshot.Idle &&
+                                    initialState.contentKey != targetState.contentKey
+                                ) {
+                                    (enterTransition + slideInHorizontally(slideOffsetSpec) { w -> -dir * (w / 3) }) togetherWith
+                                        (exitTransition + slideOutHorizontally(slideOffsetSpec) { w -> dir * (w / 3) })
+                                } else {
+                                    enterTransition togetherWith exitTransition
+                                }
+                            },
+                            label = "compactSlotSlide",
+                        ) { target ->
+                            when (target) {
+                                is CompactSlotSnapshot.Charging -> ChargingPillContent(state = target.state)
+                                CompactSlotSnapshot.Unlock -> UnlockAnimationPillContent()
+                                is CompactSlotSnapshot.TransientSystem -> CollapsedSystemEventPill(event = target.event)
+                                is CompactSlotSnapshot.Slot -> when (val slot = target.slot) {
+                                    is IslandSlot.Call -> CollapsedLiveActivityPill(
+                                        activity = slot.activity,
+                                        isScreenOn = isScreenOn,
+                                        isDeviceLocked = isDeviceLocked,
+                                    )
+                                    is IslandSlot.Live -> CollapsedLiveActivityPill(
+                                        activity = slot.activity,
+                                        isScreenOn = isScreenOn,
+                                        isDeviceLocked = isDeviceLocked,
+                                    )
+                                    is IslandSlot.SystemOngoing -> CollapsedSystemEventPill(
+                                        event = slot.event,
+                                    )
+                                    is IslandSlot.Notification -> NotificationCrossGlide(
+                                        notification = slot.state,
+                                    ) { notifItem, animateInitialReveal ->
+                                        CollapsedNotificationBody(
+                                            notification = notifItem,
+                                            isDeviceLocked = isDeviceLocked,
+                                            animateInitialReveal = animateInitialReveal,
+                                        )
+                                    }
+                                    is IslandSlot.Media -> CollapsedMediaBody(
+                                        media = slot.state,
+                                        isScreenOn = isScreenOn,
+                                        staticWaveform = config.staticWaveform,
+                                    )
+                                }
+                                is CompactSlotSnapshot.IdleWidget -> CollapsedIdleWidgetPill(
+                                    snapshot = target.snapshot,
+                                    mode = target.mode,
+                                    config = config,
+                                )
+                                CompactSlotSnapshot.Idle -> Unit
                             }
                         }
                     },
@@ -980,7 +939,7 @@ fun IslandPillContent(
                                         scaleOut(
                                             tween(durationMillis = 170, easing = FastOutSlowInEasing),
                                             targetScale = 0.85f,
-                                            transformOrigin = TransformOrigin(0.5f, 0.0f),
+                                            transformOrigin = anchorTransformOrigin,
                                         ) +
                                         slideOutHorizontally(slideOffsetSpec) { w -> dir * (w / 3) })
                             },
@@ -1071,14 +1030,15 @@ fun IslandPillContent(
             }
 
             val bubbleSlot = retainedSecondarySlot
+            val bubbleOnLeft = isLandscape && anchorEdge == IslandAnchorEdge.RIGHT_CUTOUT
             val density = LocalDensity.current
             val bubbleSizePx = with(density) { SPLIT_BUBBLE_SIZE_DP.dp.roundToPx() }
             val gapPx = with(density) { SPLIT_BUBBLE_GAP_DP.dp.roundToPx() }
             val bubbleRadiusPx = bubbleSizePx * 0.5f
+            val mainLeftPxState = remember { mutableFloatStateOf(0f) }
             val mainWidthPxState = remember { mutableFloatStateOf(0f) }
             val mainHeightPxState = remember { mutableFloatStateOf(0f) }
             val bubbleCenterXPxState = remember { mutableFloatStateOf(0f) }
-            val bubbleCenterYPxState = remember { mutableFloatStateOf(0f) }
 
             // Always keep GlassPill in the same Layout slot so outer pill spring momentum is never destroyed.
             Layout(
@@ -1090,18 +1050,11 @@ fun IslandPillContent(
                         MetaballBridge(
                             separationProvider = { separationState.value },
                             mainRightXProvider = { mainWidthPxState.floatValue },
-                            mainRadiusPxProvider = {
-                                if (isVerticalSidePill) {
-                                    mainWidthPxState.floatValue * 0.5f
-                                } else {
-                                    mainHeightPxState.floatValue * 0.5f
-                                }
-                            },
+                            mainRadiusPxProvider = { mainHeightPxState.floatValue * 0.5f },
                             bubbleCenterXProvider = { bubbleCenterXPxState.floatValue },
                             bubbleRadiusPxProvider = { bubbleRadiusPx },
-                            isVertical = isVerticalSidePill,
-                            mainBottomYProvider = { mainHeightPxState.floatValue },
-                            bubbleCenterYProvider = { bubbleCenterYPxState.floatValue },
+                            bubbleOnLeft = bubbleOnLeft,
+                            mainLeftXProvider = { mainLeftPxState.floatValue },
                         )
                         CompanionSplitBubble(
                             slot = bubbleSlot,
@@ -1126,31 +1079,9 @@ fun IslandPillContent(
                 mainHeightPxState.floatValue = pillH.toFloat()
 
                 if (measurables.size < 3) {
+                    mainLeftPxState.floatValue = 0f
                     layout(pillW, pillH) {
                         pillPlaceable.placeRelative(0, 0)
-                    }
-                } else if (isVerticalSidePill) {
-                    val sep = separationState.value
-                    val extraPy = ((gapPx + bubbleSizePx) * sep).roundToInt().coerceAtLeast(0)
-                    val totalW = maxOf(pillW, bubbleSizePx)
-                    val totalH = (pillH + extraPy).coerceAtLeast(pillH)
-
-                    val bubbleY = pillH - bubbleSizePx + (bubbleSizePx + gapPx) * sep
-                    bubbleCenterYPxState.floatValue = bubbleY + bubbleRadiusPx
-
-                    val bridgePlaceable = measurables[1].measure(Constraints.fixed(totalW, totalH))
-                    val bubblePlaceable = measurables[2].measure(Constraints.fixed(bubbleSizePx, bubbleSizePx))
-
-                    layout(totalW, totalH) {
-                        bridgePlaceable.placeRelative(0, 0)
-                        bubblePlaceable.placeRelative(
-                            x = (totalW - bubbleSizePx) / 2,
-                            y = bubbleY.roundToInt(),
-                        )
-                        pillPlaceable.placeRelative(
-                            x = (totalW - pillW) / 2,
-                            y = 0,
-                        )
                     }
                 } else {
                     val sep = separationState.value
@@ -1158,7 +1089,16 @@ fun IslandPillContent(
                     val totalW = (pillW + extraPx).coerceAtLeast(pillW)
                     val totalH = maxOf(pillH, bubbleSizePx)
 
-                    val bubbleX = pillW - bubbleSizePx + (bubbleSizePx + gapPx) * sep
+                    val pillX: Int
+                    val bubbleX: Float
+                    if (bubbleOnLeft) {
+                        pillX = extraPx
+                        bubbleX = 0f
+                    } else {
+                        pillX = 0
+                        bubbleX = pillW - bubbleSizePx + (bubbleSizePx + gapPx) * sep
+                    }
+                    mainLeftPxState.floatValue = pillX.toFloat()
                     bubbleCenterXPxState.floatValue = bubbleX + bubbleRadiusPx
 
                     val bridgePlaceable = measurables[1].measure(Constraints.fixed(totalW, totalH))
@@ -1171,7 +1111,7 @@ fun IslandPillContent(
                             y = (totalH - bubbleSizePx) / 2,
                         )
                         pillPlaceable.placeRelative(
-                            x = 0,
+                            x = pillX,
                             y = (totalH - pillH) / 2,
                         )
                     }
@@ -2176,278 +2116,5 @@ private fun PlayPauseIcon(isPlaying: Boolean) {
                 drawPath(path = path, color = Color.White)
             }
         }
-    }
-}
-
-@Composable
-private fun VerticalBezelPillContent(
-    target: CompactSlotSnapshot,
-    isScreenOn: Boolean,
-    isDeviceLocked: Boolean,
-    staticWaveform: Boolean,
-) {
-    when (target) {
-        is CompactSlotSnapshot.Idle -> Box(modifier = Modifier.fillMaxSize())
-
-        is CompactSlotSnapshot.Unlock -> Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            VerticalActiveDot(color = Color(0xFF30D158), size = 10.dp)
-        }
-
-        is CompactSlotSnapshot.Charging -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            VerticalBoltGlyph(color = Color(0xFF30D158), size = 16.dp)
-            Text(
-                text = "${target.state.level}%",
-                style = TextStyle(
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF30D158),
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
-        }
-
-        is CompactSlotSnapshot.TransientSystem -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            val accent = verticalAccentForSystemEvent(target.event)
-            VerticalMicroBadge(
-                text = verticalSystemLabel(target.event),
-                color = accent,
-            )
-            VerticalActiveDot(color = accent)
-        }
-
-        is CompactSlotSnapshot.IdleWidget -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 3.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = target.snapshot.timeText,
-                style = TextStyle(
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
-            Text(
-                text = "${target.snapshot.batteryPercent}%",
-                style = TextStyle(
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFF30D158),
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
-        }
-
-        is CompactSlotSnapshot.Slot -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp, vertical = 9.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            when (val slot = target.slot) {
-                is IslandSlot.Media -> {
-                    val activeTint by animateColorAsState(
-                        targetValue = Color(slot.state.accentColorArgb),
-                        animationSpec = tween(durationMillis = IslandMicroSpecs.ACCENT_TINT_MS),
-                        label = "verticalMediaTint",
-                    )
-                    RoundedImageThumb(
-                        bitmap = slot.state.albumArt,
-                        size = 24.dp,
-                        cornerRadius = 7.dp,
-                    )
-                    MiniVerticalBezelWaveform(
-                        isPlaying = slot.state.isPlaying,
-                        isScreenOn = isScreenOn,
-                        staticWaveform = staticWaveform,
-                        color = activeTint,
-                    )
-                }
-
-                is IslandSlot.Call -> {
-                    SplitBubbleLiveIcon(slot.activity, isDeviceLocked)
-                    VerticalActiveDot(color = Color(0xFF30D158), size = 8.dp)
-                }
-
-                is IslandSlot.Live -> {
-                    SplitBubbleLiveIcon(slot.activity, isDeviceLocked)
-                    val (label, dotColor) = when (val activity = slot.activity) {
-                        is LiveActivityState.TimerActivity -> {
-                            (if (activity.isPaused) "II" else "TMR") to Color(0xFFFF9F0A)
-                        }
-                        is LiveActivityState.DownloadActivity -> "DL" to Color(0xFF0A84FF)
-                        is LiveActivityState.NavigationActivity -> "NAV" to Color(0xFF30D158)
-                        is LiveActivityState.RideDeliveryActivity -> "ETA" to Color(0xFF30D158)
-                        is LiveActivityState.CallActivity -> "ON" to Color(0xFF30D158)
-                    }
-                    VerticalMicroBadge(text = label, color = dotColor)
-                }
-
-                is IslandSlot.SystemOngoing -> {
-                    SplitBubbleSystemEventIcon(slot.event)
-                    VerticalActiveDot(color = verticalAccentForSystemEvent(slot.event))
-                }
-
-                is IslandSlot.Notification -> {
-                    RoundedImageThumb(
-                        bitmap = slot.state.appIcon,
-                        size = 22.dp,
-                        cornerRadius = 7.dp,
-                    )
-                    VerticalActiveDot(color = Color(0xFF0A84FF))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniVerticalBezelWaveform(
-    isPlaying: Boolean,
-    isScreenOn: Boolean,
-    staticWaveform: Boolean,
-    color: Color,
-) {
-    val animate = isPlaying && isScreenOn && !staticWaveform
-    var phase by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(isPlaying, isScreenOn, staticWaveform) {
-        if (!isPlaying || !isScreenOn || staticWaveform) return@LaunchedEffect
-        while (isActive) {
-            delay(45L)
-            phase = (phase + 0.14f) % 628.3185f
-        }
-    }
-
-    Canvas(modifier = Modifier.size(width = 18.dp, height = 14.dp)) {
-        val barCount = 4
-        val barWidth = size.width / (barCount * 2f - 1f)
-        val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
-        val env = floatArrayOf(0.76f, 1.0f, 0.92f, 0.72f)
-        val rest = floatArrayOf(0.26f, 0.42f, 0.36f, 0.24f)
-        val offsets = floatArrayOf(0.0f, 1.35f, 2.75f, 4.10f)
-        val freqs = floatArrayOf(0.95f, 1.25f, 1.15f, 0.85f)
-
-        for (i in 0 until barCount) {
-            val hNorm = if (animate) {
-                val wave = (sin(phase * freqs[i] + offsets[i]) + 1f) * 0.5f
-                (0.20f + 0.80f * wave.coerceIn(0f, 1f)) * env[i]
-            } else {
-                rest[i]
-            }
-            val barH = size.height * hNorm
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x = i * barWidth * 2f, y = (size.height - barH) * 0.5f),
-                size = Size(width = barWidth, height = barH),
-                cornerRadius = corner,
-            )
-        }
-    }
-}
-
-@Composable
-private fun VerticalActiveDot(
-    color: Color,
-    size: Dp = 7.dp,
-) {
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(color),
-    )
-}
-
-@Composable
-private fun VerticalMicroBadge(
-    text: String,
-    color: Color,
-) {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = color.copy(alpha = 0.20f),
-    ) {
-        Text(
-            text = text,
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Bold,
-            color = color,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-        )
-    }
-}
-
-@Composable
-private fun VerticalBoltGlyph(
-    color: Color,
-    size: Dp,
-) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val bolt = Path().apply {
-            moveTo(w * 0.56f, h * 0.08f)
-            lineTo(w * 0.22f, h * 0.54f)
-            lineTo(w * 0.48f, h * 0.54f)
-            lineTo(w * 0.42f, h * 0.92f)
-            lineTo(w * 0.78f, h * 0.44f)
-            lineTo(w * 0.52f, h * 0.44f)
-            close()
-        }
-        drawPath(path = bolt, color = color)
-    }
-}
-
-private fun verticalAccentForSystemEvent(event: SystemEventState): Color = when (event) {
-    is SystemEventState.AudioDeviceEvent -> if (event.isConnected) Color(0xFF0A84FF) else Color(0xFF98989D)
-    is SystemEventState.LowBatteryEvent -> Color(0xFFFF453A)
-    is SystemEventState.BatterySaverEvent -> if (event.enabled) Color(0xFFFF9F0A) else Color(0xFF98989D)
-    is SystemEventState.DndEvent -> if (event.enabled) Color(0xFFBF5AF2) else Color(0xFF98989D)
-    is SystemEventState.FlashlightEvent -> Color(0xFFFFD60A)
-    is SystemEventState.SystemBadgeEvent -> when (event.type) {
-        SystemBadgeType.SCREEN_RECORDING,
-        SystemBadgeType.AUDIO_RECORDING,
-        -> Color(0xFFFF453A)
-        SystemBadgeType.HOTSPOT -> Color(0xFF30D158)
-        SystemBadgeType.VPN -> Color(0xFF0A84FF)
-    }
-}
-
-private fun verticalSystemLabel(event: SystemEventState): String = when (event) {
-    is SystemEventState.AudioDeviceEvent -> if (event.isBluetooth) "BT" else "AUD"
-    is SystemEventState.LowBatteryEvent -> "${event.level}%"
-    is SystemEventState.BatterySaverEvent -> "SAV"
-    is SystemEventState.DndEvent -> "DND"
-    is SystemEventState.FlashlightEvent -> "TOR"
-    is SystemEventState.SystemBadgeEvent -> when (event.type) {
-        SystemBadgeType.SCREEN_RECORDING -> "REC"
-        SystemBadgeType.AUDIO_RECORDING -> "MIC"
-        SystemBadgeType.HOTSPOT -> "NET"
-        SystemBadgeType.VPN -> "VPN"
     }
 }

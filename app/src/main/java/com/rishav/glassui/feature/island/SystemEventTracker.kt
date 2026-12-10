@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.hardware.camera2.CameraManager
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -16,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import android.service.notification.StatusBarNotification
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -52,11 +54,21 @@ class SystemEventTracker(context: Context) {
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var torchCallback: CameraManager.TorchCallback? = null
     private var systemReceiver: BroadcastReceiver? = null
+    private var volumeObserver: ContentObserver? = null
 
     private val knownAudioDeviceIds = HashSet<Int>()
     private var audioBaselineInitialized = false
     private var lastAudioDedupeKey: String? = null
     private var lastAudioEmitElapsedMs = 0L
+
+    private var volumeBaselineInitialized = false
+    private val lastVolumeByStream = HashMap<Int, Int>(4)
+    private val lastNonZeroVolumeByStream = HashMap<Int, Int>(4)
+    private var volumeEdgeBounceSignal = 0
+    private var volumeSequenceId = 0L
+    private var isUserInteractingWithVolume = false
+    private var lastVolumeTransitionSignature: String? = null
+    private var lastVolumeTransitionElapsedMs = 0L
 
     private var lastPowerSaveEnabled = false
     private var lastDndEnabled = false
@@ -101,16 +113,98 @@ class SystemEventTracker(context: Context) {
 
         lastPowerSaveEnabled = powerManager?.isPowerSaveMode == true
         lastDndEnabled = isDndCurrentlyActive()
+        initializeVolumeBaseline()
 
         registerAudioCallback()
         registerTorchCallback()
         registerSystemReceiver()
+        registerVolumeObserver()
     }
 
     fun clearTransientEvent() {
         transientDismissJob?.cancel()
         transientDismissJob = null
+        isUserInteractingWithVolume = false
         _transientEvent.value = null
+    }
+
+    fun setVolumeInteractionActive(active: Boolean) {
+        if (isUserInteractingWithVolume == active) return
+        isUserInteractingWithVolume = active
+        if (active) {
+            transientDismissJob?.cancel()
+            transientDismissJob = null
+        } else if (_transientEvent.value is SystemEventState.VolumeEvent) {
+            scheduleTransientDismiss(VOLUME_TRANSIENT_DURATION_MS)
+        }
+    }
+
+    fun setStreamVolumeFromUi(
+        streamType: Int,
+        targetStep: Int,
+        fromTouchInteraction: Boolean = true,
+    ): Boolean {
+        val am = audioManager ?: return false
+        val safeStream = if (streamType in SUPPORTED_VOLUME_STREAMS) streamType else AudioManager.STREAM_MUSIC
+        val maxVol = runCatching { am.getStreamMaxVolume(safeStream) }.getOrDefault(15).coerceAtLeast(1)
+        val clampedTarget = targetStep.coerceIn(0, maxVol)
+        val prevVol = runCatching { am.getStreamVolume(safeStream) }
+            .getOrDefault(lastVolumeByStream[safeStream] ?: 0)
+            .coerceIn(0, maxVol)
+
+        lastVolumeByStream[safeStream] = clampedTarget
+        if (clampedTarget > 0) {
+            lastNonZeroVolumeByStream[safeStream] = clampedTarget
+        }
+        val stepChanged = clampedTarget != prevVol
+        if (stepChanged) {
+            lastVolumeTransitionSignature = "$safeStream:$prevVol->$clampedTarget"
+            lastVolumeTransitionElapsedMs = SystemClock.elapsedRealtime()
+            runCatching { am.setStreamVolume(safeStream, clampedTarget, 0) }
+        }
+
+        val currentEvent = _transientEvent.value as? SystemEventState.VolumeEvent
+        if (stepChanged || currentEvent == null || currentEvent.streamType != safeStream) {
+            emitVolumeEvent(
+                streamType = safeStream,
+                currentVolume = clampedTarget,
+                maxVolume = maxVol,
+                previousVolume = prevVol,
+                edgeBounce = false,
+                scheduleDismiss = !fromTouchInteraction || !isUserInteractingWithVolume,
+            )
+        }
+        return stepChanged
+    }
+
+    fun toggleMuteStreamFromUi(streamType: Int): Boolean {
+        val am = audioManager ?: return false
+        val safeStream = if (streamType in SUPPORTED_VOLUME_STREAMS) streamType else AudioManager.STREAM_MUSIC
+        val maxVol = runCatching { am.getStreamMaxVolume(safeStream) }.getOrDefault(15).coerceAtLeast(1)
+        val prevVol = runCatching { am.getStreamVolume(safeStream) }
+            .getOrDefault(lastVolumeByStream[safeStream] ?: 0)
+            .coerceIn(0, maxVol)
+
+        val targetVol = if (prevVol > 0) {
+            lastNonZeroVolumeByStream[safeStream] = prevVol
+            0
+        } else {
+            (lastNonZeroVolumeByStream[safeStream] ?: (maxVol / 3).coerceAtLeast(1)).coerceIn(1, maxVol)
+        }
+
+        lastVolumeByStream[safeStream] = targetVol
+        lastVolumeTransitionSignature = "$safeStream:$prevVol->$targetVol"
+        lastVolumeTransitionElapsedMs = SystemClock.elapsedRealtime()
+        runCatching { am.setStreamVolume(safeStream, targetVol, 0) }
+        emitVolumeEvent(
+            streamType = safeStream,
+            currentVolume = targetVol,
+            maxVolume = maxVol,
+            previousVolume = prevVol,
+            edgeBounce = false,
+            scheduleDismiss = true,
+        )
+        return true
     }
 
     fun toggleTorchOff(isUnlocked: Boolean) {
@@ -179,6 +273,12 @@ class SystemEventTracker(context: Context) {
             runCatching { appContext.unregisterReceiver(receiver) }
         }
         systemReceiver = null
+        volumeObserver?.let { observer ->
+            runCatching { appContext.contentResolver.unregisterContentObserver(observer) }
+        }
+        volumeObserver = null
+        volumeBaselineInitialized = false
+        lastVolumeByStream.clear()
         knownAudioDeviceIds.clear()
         torchActiveCameraIds.clear()
         activeBadgesByKey.clear()
@@ -293,6 +393,10 @@ class SystemEventTracker(context: Context) {
                         lastDndEnabled = enabled
                         emitTransientEvent(SystemEventState.DndEvent(enabled = enabled))
                     }
+
+                    VOLUME_CHANGED_ACTION -> {
+                        handleVolumeBroadcast(intent)
+                    }
                 }
             }
         }
@@ -303,10 +407,155 @@ class SystemEventTracker(context: Context) {
                 addAction(Intent.ACTION_BATTERY_LOW)
                 addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
                 addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+                addAction(VOLUME_CHANGED_ACTION)
             },
             ContextCompat.RECEIVER_EXPORTED,
         )
         systemReceiver = receiver
+    }
+
+    private fun initializeVolumeBaseline() {
+        val am = audioManager ?: return
+        volumeBaselineInitialized = false
+        lastVolumeByStream.clear()
+        SUPPORTED_VOLUME_STREAMS.forEach { stream ->
+            val current = runCatching { am.getStreamVolume(stream) }.getOrDefault(0).coerceAtLeast(0)
+            lastVolumeByStream[stream] = current
+            if (current > 0) {
+                lastNonZeroVolumeByStream[stream] = current
+            }
+        }
+        mainHandler.postDelayed({ volumeBaselineInitialized = true }, VOLUME_STARTUP_SUPPRESS_MS)
+    }
+
+    private fun registerVolumeObserver() {
+        if (volumeObserver != null) return
+        val observer = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                if (!volumeBaselineInitialized || !started) return
+                val am = audioManager ?: return
+                for (stream in SUPPORTED_VOLUME_STREAMS) {
+                    val current = runCatching { am.getStreamVolume(stream) }.getOrNull() ?: continue
+                    val prev = lastVolumeByStream[stream] ?: current
+                    if (current != prev) {
+                        val maxVol = runCatching { am.getStreamMaxVolume(stream) }.getOrDefault(15).coerceAtLeast(1)
+                        val clamped = current.coerceIn(0, maxVol)
+                        val sig = "$stream:$prev->$clamped"
+                        val now = SystemClock.elapsedRealtime()
+                        lastVolumeByStream[stream] = clamped
+                        if (clamped > 0) {
+                            lastNonZeroVolumeByStream[stream] = clamped
+                        }
+                        if (sig == lastVolumeTransitionSignature &&
+                            now - lastVolumeTransitionElapsedMs < VOLUME_SIGNAL_DEDUPE_MS
+                        ) {
+                            return
+                        }
+                        lastVolumeTransitionSignature = sig
+                        lastVolumeTransitionElapsedMs = now
+                        emitVolumeEvent(
+                            streamType = stream,
+                            currentVolume = clamped,
+                            maxVolume = maxVol,
+                            previousVolume = prev,
+                            edgeBounce = false,
+                            scheduleDismiss = !isUserInteractingWithVolume,
+                        )
+                        return
+                    }
+                }
+            }
+        }
+        runCatching {
+            appContext.contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                observer,
+            )
+        }.onSuccess {
+            volumeObserver = observer
+        }
+    }
+
+    private fun handleVolumeBroadcast(intent: Intent) {
+        if (!volumeBaselineInitialized || !started) return
+        val am = audioManager ?: return
+        runCatching {
+            val streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            if (streamType !in SUPPORTED_VOLUME_STREAMS) return@runCatching
+            val maxVol = runCatching { am.getStreamMaxVolume(streamType) }.getOrDefault(15).coerceAtLeast(1)
+            val fallbackLive = runCatching { am.getStreamVolume(streamType) }.getOrDefault(0).coerceIn(0, maxVol)
+            val rawNew = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, fallbackLive)
+            val prevRecorded = lastVolumeByStream[streamType] ?: fallbackLive
+            val rawPrev = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, prevRecorded)
+            val newVol = rawNew.coerceIn(0, maxVol)
+            val prevVol = rawPrev.coerceIn(0, maxVol)
+            val now = SystemClock.elapsedRealtime()
+
+            val activeVolumeShowing = _transientEvent.value as? SystemEventState.VolumeEvent
+            val atEdgeOnActiveStream = newVol == prevVol &&
+                (newVol == 0 || newVol == maxVol) &&
+                activeVolumeShowing?.streamType == streamType
+
+            if (newVol == prevVol && !atEdgeOnActiveStream) {
+                lastVolumeByStream[streamType] = newVol
+                return@runCatching
+            }
+
+            if (newVol != prevVol) {
+                val sig = "$streamType:$prevVol->$newVol"
+                lastVolumeByStream[streamType] = newVol
+                if (newVol > 0) {
+                    lastNonZeroVolumeByStream[streamType] = newVol
+                }
+                if (sig == lastVolumeTransitionSignature &&
+                    now - lastVolumeTransitionElapsedMs < VOLUME_SIGNAL_DEDUPE_MS
+                ) {
+                    return@runCatching
+                }
+                lastVolumeTransitionSignature = sig
+                lastVolumeTransitionElapsedMs = now
+            }
+
+            emitVolumeEvent(
+                streamType = streamType,
+                currentVolume = newVol,
+                maxVolume = maxVol,
+                previousVolume = prevVol,
+                edgeBounce = atEdgeOnActiveStream,
+                scheduleDismiss = !isUserInteractingWithVolume,
+            )
+        }
+    }
+
+    private fun emitVolumeEvent(
+        streamType: Int,
+        currentVolume: Int,
+        maxVolume: Int,
+        previousVolume: Int,
+        edgeBounce: Boolean,
+        scheduleDismiss: Boolean,
+    ) {
+        if (edgeBounce) {
+            volumeEdgeBounceSignal++
+        }
+        volumeSequenceId++
+        val event = SystemEventState.VolumeEvent(
+            streamType = streamType,
+            currentVolume = currentVolume,
+            maxVolume = maxVolume,
+            previousVolume = previousVolume,
+            isMuted = currentVolume <= 0,
+            edgeBounceSignal = volumeEdgeBounceSignal,
+            sequenceId = volumeSequenceId,
+        )
+        _transientEvent.value = event
+        if (scheduleDismiss) {
+            scheduleTransientDismiss(VOLUME_TRANSIENT_DURATION_MS)
+        } else {
+            transientDismissJob?.cancel()
+            transientDismissJob = null
+        }
     }
 
     private fun emitAudioEvent(
@@ -335,10 +584,16 @@ class SystemEventTracker(context: Context) {
             _transientEvent.value = null
         }
         _transientEvent.value = event
+        scheduleTransientDismiss(TRANSIENT_DURATION_MS)
+    }
+
+    private fun scheduleTransientDismiss(durationMs: Long) {
         transientDismissJob?.cancel()
         transientDismissJob = scope.launch {
-            delay(TRANSIENT_DURATION_MS)
-            _transientEvent.value = null
+            delay(durationMs)
+            if (!isUserInteractingWithVolume) {
+                _transientEvent.value = null
+            }
         }
     }
 
@@ -507,7 +762,22 @@ class SystemEventTracker(context: Context) {
 
     private companion object {
         const val TRANSIENT_DURATION_MS = 3000L
+        const val VOLUME_TRANSIENT_DURATION_MS = 2500L
+        const val VOLUME_STARTUP_SUPPRESS_MS = 300L
+        const val VOLUME_SIGNAL_DEDUPE_MS = 60L
         const val AUDIO_DEDUPE_MS = 900L
+
+        const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
+        const val EXTRA_PREV_VOLUME_STREAM_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
+
+        val SUPPORTED_VOLUME_STREAMS = setOf(
+            AudioManager.STREAM_MUSIC,
+            AudioManager.STREAM_RING,
+            AudioManager.STREAM_VOICE_CALL,
+            AudioManager.STREAM_ALARM,
+        )
 
         val SYSTEM_NOTIFICATION_PACKAGES = setOf(
             "android",
