@@ -541,10 +541,23 @@ class IslandOverlayService : AccessibilityService() {
         }
     }
 
-    private fun resolveWindowGravity(edge: IslandAnchorEdge): Int = when (edge) {
-        IslandAnchorEdge.TOP_CENTER -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        IslandAnchorEdge.LEFT_CUTOUT -> Gravity.TOP or Gravity.START
-        IslandAnchorEdge.RIGHT_CUTOUT -> Gravity.TOP or Gravity.END
+    private fun resolveWindowGravity(edge: IslandAnchorEdge): Int =
+        Gravity.TOP or Gravity.START
+
+    private fun computeCenteredWindowX(
+        windowWidthPx: Int,
+        screenWidthPx: Int = resolveDisplayWidthPx(),
+        cutoutCenterX: Int = screenWidthPx / 2,
+        activeOffsetXPx: Int = 0,
+        anchorEdge: IslandAnchorEdge = IslandAnchorEdge.TOP_CENTER,
+        anchorXPx: Int = 0,
+    ): Int = when (anchorEdge) {
+        IslandAnchorEdge.LEFT_CUTOUT -> anchorXPx
+        IslandAnchorEdge.RIGHT_CUTOUT -> (screenWidthPx - anchorXPx - windowWidthPx).coerceAtLeast(0)
+        IslandAnchorEdge.TOP_CENTER -> {
+            val centerX = cutoutCenterX + activeOffsetXPx
+            (centerX - (windowWidthPx / 2f)).roundToInt()
+        }
     }
 
     private fun resolveWindowGeometry(
@@ -688,7 +701,6 @@ class IslandOverlayService : AccessibilityService() {
         val userOffsetYPx = dpToPx((config.offsetY + resolvedCustom.offsetYDp).roundToInt())
         val activeOffsetXPx = if (anchor.isLandscape) 0 else dpToPx((config.offsetX + resolvedCustom.offsetXDp).roundToInt())
         val cutoutCenterX = cutoutTopRect?.takeIf { !it.isEmpty }?.centerX() ?: (screenW / 2)
-        val effOffsetX = (cutoutCenterX - (screenW / 2)) + activeOffsetXPx
 
         val forcedPreview = IslandPreferences.getInstance(applicationContext).forcedPreviewState.value
         val isExpandedNow = effectiveExpanded || forcedPreview == IslandPreviewState.EXPANDED
@@ -865,14 +877,32 @@ class IslandOverlayService : AccessibilityService() {
             !anchor.isLandscape -> {
                 val touchW = if (touchHidden) 1 else toEvenPx(dpToPx(actualCollapsedWidthDp.roundToInt()))
                 val touchH = if (touchHidden) 1 else toEvenPx(pillHeightPx)
+                val visualX = computeCenteredWindowX(
+                    windowWidthPx = tightVisualW,
+                    screenWidthPx = screenW,
+                    cutoutCenterX = cutoutCenterX,
+                    activeOffsetXPx = activeOffsetXPx,
+                    anchorEdge = IslandAnchorEdge.TOP_CENTER,
+                )
+                val touchX = if (touchHidden) {
+                    0
+                } else {
+                    computeCenteredWindowX(
+                        windowWidthPx = touchW,
+                        screenWidthPx = screenW,
+                        cutoutCenterX = cutoutCenterX,
+                        activeOffsetXPx = activeOffsetXPx,
+                        anchorEdge = IslandAnchorEdge.TOP_CENTER,
+                    )
+                }
                 WindowGeometrySpec(
                     gravity = gravity,
-                    visualX = effOffsetX,
+                    visualX = visualX,
                     visualY = effOffsetY,
                     visualWidth = tightVisualW,
                     visualHeight = tightVisualH,
                     visualCornerOffsetYDp = 0,
-                    touchX = if (touchHidden) 0 else effOffsetX,
+                    touchX = touchX,
                     touchY = if (touchHidden) 0 else compactTopPx,
                     touchWidth = touchW,
                     touchHeight = touchH,
@@ -884,6 +914,10 @@ class IslandOverlayService : AccessibilityService() {
                     isPresentingHorizontalCard = isPresentingHorizontalCard,
                     landscapeScreenWidthDp = 0,
                     portraitScreenWidthDp = screenWidthDp,
+                    screenWidthPx = screenW,
+                    cutoutCenterX = cutoutCenterX,
+                    activeOffsetXPx = activeOffsetXPx,
+                    anchorXPx = 0,
                     expandedPositionMode = expandedPositionMode,
                     collapsedShiftXDp = 0f,
                     collapsedShiftYDp = collapsedShiftYDp,
@@ -896,15 +930,31 @@ class IslandOverlayService : AccessibilityService() {
                 val touchW = if (touchHidden) 1 else tightVisualW
                 val touchH = if (touchHidden) 1 else tightVisualH
                 val offsetYPx = anchor.anchorY - screenH / 2
+                val visualX = computeCenteredWindowX(
+                    windowWidthPx = tightVisualW,
+                    screenWidthPx = screenW,
+                    anchorEdge = effectiveEdge,
+                    anchorXPx = anchor.anchorX,
+                )
+                val touchX = if (touchHidden) {
+                    0
+                } else {
+                    computeCenteredWindowX(
+                        windowWidthPx = touchW,
+                        screenWidthPx = screenW,
+                        anchorEdge = effectiveEdge,
+                        anchorXPx = anchor.anchorX,
+                    )
+                }
 
                 WindowGeometrySpec(
                     gravity = gravity,
-                    visualX = anchor.anchorX,
+                    visualX = visualX,
                     visualY = offsetYPx,
                     visualWidth = tightVisualW,
                     visualHeight = tightVisualH,
                     visualCornerOffsetYDp = 0,
-                    touchX = if (touchHidden) 0 else anchor.anchorX,
+                    touchX = touchX,
                     touchY = if (touchHidden) 0 else offsetYPx,
                     touchWidth = touchW,
                     touchHeight = touchH,
@@ -916,6 +966,10 @@ class IslandOverlayService : AccessibilityService() {
                     isPresentingHorizontalCard = false,
                     landscapeScreenWidthDp = screenWidthDp,
                     portraitScreenWidthDp = 0,
+                    screenWidthPx = screenW,
+                    cutoutCenterX = screenW / 2,
+                    activeOffsetXPx = 0,
+                    anchorXPx = anchor.anchorX,
                     expandedPositionMode = expandedPositionMode,
                     collapsedShiftXDp = 0f,
                     collapsedShiftYDp = 0f,
@@ -932,15 +986,33 @@ class IslandOverlayService : AccessibilityService() {
                 val tightLandH = toEvenPx(dpToPx(activeLandHDp.roundToInt())).coerceAtMost(screenH)
                 val touchW = if (touchHidden) 1 else dpToPx(actualCollapsedWidthDp.roundToInt()).coerceAtMost(screenW)
                 val touchH = if (touchHidden) 1 else pillHeightPx
+                val visualX = computeCenteredWindowX(
+                    windowWidthPx = tightLandW,
+                    screenWidthPx = screenW,
+                    cutoutCenterX = cutoutCenterX,
+                    activeOffsetXPx = 0,
+                    anchorEdge = IslandAnchorEdge.TOP_CENTER,
+                )
+                val touchX = if (touchHidden) {
+                    0
+                } else {
+                    computeCenteredWindowX(
+                        windowWidthPx = touchW,
+                        screenWidthPx = screenW,
+                        cutoutCenterX = cutoutCenterX,
+                        activeOffsetXPx = 0,
+                        anchorEdge = IslandAnchorEdge.TOP_CENTER,
+                    )
+                }
 
                 WindowGeometrySpec(
                     gravity = gravity,
-                    visualX = effOffsetX,
+                    visualX = visualX,
                     visualY = topMarginPx,
                     visualWidth = tightLandW,
                     visualHeight = tightLandH,
                     visualCornerOffsetYDp = 0,
-                    touchX = if (touchHidden) 0 else effOffsetX,
+                    touchX = touchX,
                     touchY = if (touchHidden) 0 else topMarginPx,
                     touchWidth = touchW,
                     touchHeight = touchH,
@@ -952,6 +1024,10 @@ class IslandOverlayService : AccessibilityService() {
                     isPresentingHorizontalCard = isPresentingHorizontalCard,
                     landscapeScreenWidthDp = screenWidthDp,
                     portraitScreenWidthDp = 0,
+                    screenWidthPx = screenW,
+                    cutoutCenterX = cutoutCenterX,
+                    activeOffsetXPx = 0,
+                    anchorXPx = 0,
                     expandedPositionMode = expandedPositionMode,
                     collapsedShiftXDp = 0f,
                     collapsedShiftYDp = 0f,
@@ -2906,17 +2982,26 @@ class IslandOverlayService : AccessibilityService() {
     }
 
     private fun handleCollapseAnimationSettled() {
+        if (!isCollapsing) return
         collapseFallbackJob?.cancel()
         collapseFallbackJob = null
-        val wasCollapsing = isCollapsing
         isCollapsing = false
         val targetGeom = windowGeometryState.value
-        val currentVisual = cachedVisualWindow ?: return
-        val boundsChanged = targetGeom.visualWidth < currentVisual.width ||
-            targetGeom.visualHeight < currentVisual.height ||
-            targetGeom.visualX != currentVisual.x ||
-            targetGeom.visualY != currentVisual.y
-        if (!wasCollapsing && !boundsChanged) return
+        val vView = visualView ?: return
+        val vParams = visualParams ?: return
+        if (cachedVisualWindow == null) return
+
+        val newWidth = targetGeom.visualWidth
+        val newHeight = targetGeom.visualHeight
+        val newX = computeCenteredWindowX(
+            windowWidthPx = newWidth,
+            screenWidthPx = targetGeom.screenWidthPx,
+            cutoutCenterX = targetGeom.cutoutCenterX,
+            activeOffsetXPx = targetGeom.activeOffsetXPx,
+            anchorEdge = targetGeom.anchorEdge,
+            anchorXPx = targetGeom.anchorXPx,
+        )
+        val newY = targetGeom.visualY
 
         val prefs = IslandPreferences.getInstance(applicationContext)
         val forcedPreview = prefs.forcedPreviewState.value
@@ -2960,11 +3045,43 @@ class IslandOverlayService : AccessibilityService() {
         )
         isWindowSecureAppliedState.value = (targetFlags and WindowManager.LayoutParams.FLAG_SECURE) != 0
         val targetVisibility = if (isOverlayAwake) View.VISIBLE else View.GONE
-        updateVisualLayoutIfChanged(
+        val settledGeom = targetGeom.copy(
+            gravity = Gravity.TOP or Gravity.START,
+            visualX = newX,
+            visualY = newY,
+            visualWidth = newWidth,
+            visualHeight = newHeight,
+        )
+        if (vView.visibility != targetVisibility) {
+            vView.visibility = targetVisibility
+        }
+        val enforcedFlags = targetFlags or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        vParams.flags = enforcedFlags
+        vParams.gravity = settledGeom.gravity
+        vParams.x = newX
+        vParams.y = newY
+        vParams.width = newWidth
+        vParams.height = newHeight
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            vParams.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            vParams.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        if (vView.isAttachedToWindow) {
+            runCatching { windowManager?.updateViewLayout(vView, vParams) }
+        }
+        visualWindowWidthPx = newWidth
+        visualWindowHeightPx = newHeight
+        cachedVisualWindow = CachedWindowState(
             visibility = targetVisibility,
-            flags = targetFlags,
-            geometry = targetGeom,
-            forceLayoutUpdate = true,
+            flags = enforcedFlags,
+            gravity = settledGeom.gravity,
+            x = newX,
+            y = newY,
+            width = newWidth,
+            height = newHeight,
         )
     }
 
@@ -3166,7 +3283,7 @@ class IslandOverlayService : AccessibilityService() {
     )
 
     private data class WindowGeometrySpec(
-        val gravity: Int = Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+        val gravity: Int = Gravity.TOP or Gravity.START,
         val visualX: Int = 0,
         val visualY: Int = 0,
         val visualWidth: Int = WindowManager.LayoutParams.MATCH_PARENT,
@@ -3184,6 +3301,10 @@ class IslandOverlayService : AccessibilityService() {
         val isPresentingHorizontalCard: Boolean = false,
         val landscapeScreenWidthDp: Int = 0,
         val portraitScreenWidthDp: Int = 0,
+        val screenWidthPx: Int = 0,
+        val cutoutCenterX: Int = 0,
+        val activeOffsetXPx: Int = 0,
+        val anchorXPx: Int = 0,
         val expandedPositionMode: String = IslandPreferences.DEFAULT_EXPANDED_POSITION_MODE,
         val collapsedShiftXDp: Float = 0f,
         val collapsedShiftYDp: Float = 0f,
@@ -3235,7 +3356,7 @@ class IslandOverlayService : AccessibilityService() {
     private data class CachedWindowState(
         var visibility: Int,
         var flags: Int,
-        var gravity: Int = Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+        var gravity: Int = Gravity.TOP or Gravity.START,
         var x: Int,
         var y: Int,
         var width: Int,
