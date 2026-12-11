@@ -343,68 +343,58 @@ private fun CollapsedCallPill(
     isScreenOn: Boolean,
     isDeviceLocked: Boolean,
 ) {
-    val activePulse = isScreenOn && !isDeviceLocked
-    var pulseBright by remember { mutableStateOf(true) }
-    LaunchedEffect(activePulse) {
-        if (!activePulse) return@LaunchedEffect
-        while (isActive) {
-            delay(600L)
-            pulseBright = !pulseBright
-        }
-    }
-
-    val timerText = if (activity.isOngoingTimer) {
-        rememberLiveChronometerText(
-            baseTimeMs = activity.baseTimeMs,
-            isCountDown = false,
-            isPaused = false,
-            pausedFallback = activity.statusText,
-            shouldTick = isScreenOn && !isDeviceLocked,
-        )
-    } else {
-        "Incoming"
-    }
+    val context = LocalContext.current
+    val liveTracker = remember(context) { LiveActivityTracker(context) }
 
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PhoneGlyph(color = IosGreen, size = 15.dp)
+        MiniAppThumb(bitmap = activity.appIcon, size = 20.dp, cornerRadius = 6.dp)
+        Text(
+            text = if (activity.isIncoming) "Incoming" else "Calling...",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = IosGreen,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+
+        if (activity.isIncoming) {
             Box(
                 modifier = Modifier
-                    .size(5.dp)
-                    .graphicsLayer { alpha = if (pulseBright) 1f else 0.35f }
+                    .size(26.dp)
                     .clip(CircleShape)
-                    .background(IosGreen),
-            )
-        }
-        Spacer(modifier = Modifier.weight(1f))
-        if (activity.isOngoingTimer) {
-            RollingDigitsText(
-                text = timerText,
-                style = TextStyle(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = IosGreen,
-            )
+                    .background(IosGreen)
+                    .clickable { liveTracker.answerCall(activity.key, activity.answerIntent) },
+                contentAlignment = Alignment.Center,
+            ) {
+                PhoneGlyph(color = Color.White, size = 12.dp)
+            }
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(IosRed)
+                    .clickable { liveTracker.declineCall(activity.key, activity.declineIntent) },
+                contentAlignment = Alignment.Center,
+            ) {
+                HangUpGlyph(color = Color.White, size = 12.dp)
+            }
         } else {
-            Text(
-                text = timerText,
-                style = TextStyle(
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = IosGreen,
-                    fontFeatureSettings = "tnum",
-                ),
-                maxLines = 1,
-            )
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(IosRed)
+                    .clickable { liveTracker.declineCall(activity.key, activity.declineIntent) },
+                contentAlignment = Alignment.Center,
+            ) {
+                HangUpGlyph(color = Color.White, size = 12.dp)
+            }
         }
     }
 }
@@ -552,19 +542,9 @@ private fun ExpandedCallCard(
     onCollapse: () -> Unit,
 ) {
     val context = LocalContext.current
-    val durationText = if (activity.isOngoingTimer) {
-        rememberLiveChronometerText(
-            baseTimeMs = activity.baseTimeMs,
-            isCountDown = false,
-            isPaused = false,
-            pausedFallback = activity.statusText,
-            shouldTick = isScreenOn,
-        )
-    } else {
-        activity.statusText
-    }
+    val liveTracker = remember(context) { LiveActivityTracker(context) }
     val displayTitle = if (isDeviceLocked) {
-        if (activity.isIncoming) "Incoming call" else "Ongoing call"
+        if (activity.isIncoming) "Incoming call" else "Calling..."
     } else {
         activity.callerName
     }
@@ -572,8 +552,7 @@ private fun ExpandedCallCard(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .let { if (isDeviceLocked) it else it.clickable(onClick = onOpen) }
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
@@ -581,7 +560,7 @@ private fun ExpandedCallCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MiniAppThumb(bitmap = activity.appIcon, size = 44.dp, cornerRadius = 12.dp)
+            MiniAppThumb(bitmap = activity.appIcon, size = 42.dp, cornerRadius = 12.dp)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -595,109 +574,134 @@ private fun ExpandedCallCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (activity.isOngoingTimer) {
-                    RollingDigitsText(
-                        text = durationText,
-                        style = TextStyle(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
+                Text(
+                    text = if (activity.isIncoming) "Incoming call from ${activity.appName}" else "Calling via ${activity.appName}...",
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
                         color = IosGreen,
-                    )
-                } else {
-                    Text(
-                        text = if (isDeviceLocked) activity.appName else activity.statusText,
-                        style = TextStyle(
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = IosGreen,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
-        val secondaryTitle = activity.secondaryAction?.title?.toString()?.trim().orEmpty()
-        val secondaryIntent = if (!isDeviceLocked && secondaryTitle.isNotEmpty()) {
-            activity.secondaryAction?.actionIntent
-        } else {
-            null
-        }
-        val answerIntent = activity.answerIntent
-        val declineIntent = activity.declineIntent
-
-        if (secondaryIntent != null || answerIntent != null || declineIntent != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (secondaryIntent != null) {
-                    BouncyIconButton(
-                        onClick = { sendCallPendingIntent(context, secondaryIntent) },
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (activity.isIncoming) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .clickable { liveTracker.answerCall(activity.key, activity.answerIntent) },
+                    color = IosGreen,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxSize(),
                     ) {
-                        Surface(
-                            modifier = Modifier.height(38.dp),
-                            shape = CircleShape,
-                            color = DarkPillSurface,
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = secondaryTitle,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                        PhoneGlyph(color = Color.White, size = 16.dp)
+                        Text(
+                            text = "Answer",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
                     }
                 }
 
-                if (declineIntent != null) {
-                    BouncyIconButton(
-                        onClick = { sendCallPendingIntent(context, declineIntent) },
-                        modifier = Modifier.semantics {
-                            contentDescription = activity.declineLabel
-                        },
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .clickable { liveTracker.declineCall(activity.key, activity.declineIntent) },
+                    color = IosRed,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxSize(),
                     ) {
-                        Surface(
-                            modifier = Modifier.size(42.dp),
-                            shape = CircleShape,
-                            color = IosRed,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                HangUpGlyph(color = Color.White, size = 18.dp)
-                            }
-                        }
+                        HangUpGlyph(color = Color.White, size = 16.dp)
+                        Text(
+                            text = "Decline",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
+                }
+            } else {
+                var isMuted by remember { mutableStateOf(false) }
+                var isSpeaker by remember { mutableStateOf(false) }
+
+                Surface(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            isMuted = !isMuted
+                            liveTracker.toggleMute(activity.key, activity.muteIntent)
+                        },
+                    color = if (isMuted) Color.White else DarkPillSurface,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Mute",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isMuted) Color.Black else Color.White,
+                        )
                     }
                 }
 
-                if (answerIntent != null) {
-                    BouncyIconButton(
-                        onClick = {
-                            sendCallPendingIntent(context, answerIntent)
-                            onCollapse()
+                Surface(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            isSpeaker = !isSpeaker
+                            liveTracker.toggleSpeaker(activity.key, activity.speakerIntent)
                         },
-                        modifier = Modifier.semantics {
-                            contentDescription = activity.answerLabel
-                        },
+                    color = if (isSpeaker) Color.White else DarkPillSurface,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Spkr",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSpeaker) Color.Black else Color.White,
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .height(42.dp)
+                        .padding(horizontal = 4.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .clickable { liveTracker.declineCall(activity.key, activity.declineIntent) },
+                    color = IosRed,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp),
                     ) {
-                        Surface(
-                            modifier = Modifier.size(42.dp),
-                            shape = CircleShape,
-                            color = IosGreen,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                PhoneGlyph(color = Color.White, size = 18.dp)
-                            }
-                        }
+                        HangUpGlyph(color = Color.White, size = 16.dp)
+                        Text(
+                            text = "End",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
                     }
                 }
             }

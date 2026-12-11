@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.rishav.glassui.core.glass.AppleActionRow
 import com.rishav.glassui.core.glass.AppleHairlineDivider
 import com.rishav.glassui.core.glass.AppleIcons
@@ -52,9 +55,12 @@ import com.rishav.glassui.core.glass.AppleSliderRow
 import com.rishav.glassui.core.glass.AppleSubScreenScaffold
 import com.rishav.glassui.core.system.SystemPopupController
 import com.rishav.glassui.feature.island.IslandConfig
+import com.rishav.glassui.feature.island.IslandCustomConfig
 import com.rishav.glassui.feature.island.IslandNotificationListener
 import com.rishav.glassui.feature.island.IslandPreferences
+import com.rishav.glassui.feature.island.IslandPreviewState
 import com.rishav.glassui.ui.theme.AppleColors
+import kotlin.math.roundToInt
 
 private const val ADB_GRANT_CMD =
     "adb shell pm grant com.rishav.glassui android.permission.WRITE_SECURE_SETTINGS"
@@ -89,9 +95,22 @@ internal fun IslandLayoutScreen(
     onBack: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
+    val activePreviewState by preferences.forcedPreviewState.collectAsStateWithLifecycle()
+    val expandedMode by preferences.expandedPositionMode.collectAsStateWithLifecycle()
+    val expandedX by preferences.expandedOffsetXDp.collectAsStateWithLifecycle()
+    val expandedY by preferences.expandedOffsetYDp.collectAsStateWithLifecycle()
+    val previewExpanded by preferences.previewExpandedOverride.collectAsStateWithLifecycle()
+    val custom = config.customConfig
+
+    DisposableEffect(Unit) {
+        onDispose {
+            preferences.setForcedPreviewState(null)
+            preferences.setPreviewExpandedOverride(false)
+        }
+    }
 
     AppleSubScreenScaffold(
-        title = "Island Layout",
+        title = "Island Layout Studio",
         onBack = onBack,
         trailingAction = {
             val resetInteraction = remember { MutableInteractionSource() }
@@ -106,13 +125,261 @@ internal fun IslandLayoutScreen(
                         indication = null,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                            preferences.reset()
+                            preferences.resetToIosDefault()
                         },
                     )
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             )
         },
     ) {
+        item(key = "sizeModeGroup") {
+            AppleSettingsGroup(title = "DYNAMIC ISLAND SIZE MODE") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Size Mode",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = AppleColors.LabelPrimary,
+                        maxLines = 1,
+                    )
+                    AppleSegmentedControl(
+                        options = IslandCustomConfig.SIZE_MODE_OPTIONS,
+                        isSelected = { mode -> custom.sizeMode == mode },
+                        labelFor = { mode ->
+                            when (mode) {
+                                IslandCustomConfig.SIZE_MODE_IOS_DEFAULT -> "iOS Default"
+                                IslandCustomConfig.SIZE_MODE_SLIM -> "Slim"
+                                else -> "Custom"
+                            }
+                        },
+                        onSelect = { mode ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            preferences.updateCustomConfig(sizeMode = mode)
+                        },
+                    )
+                }
+            }
+        }
+
+        item(key = "livePreviewGroup") {
+            AppleSettingsGroup(title = "LIVE PREVIEW STATE") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Show Temporary Overlay Preview",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                        color = AppleColors.LabelPrimary,
+                        maxLines = 1,
+                    )
+                    val previewModes = listOf(
+                        IslandPreviewState.NONE,
+                        IslandPreviewState.IDLE,
+                        IslandPreviewState.COMPACT,
+                        IslandPreviewState.EXPANDED,
+                        IslandPreviewState.VOLUME,
+                    )
+                    AppleSegmentedControl(
+                        options = previewModes,
+                        isSelected = { p -> (activePreviewState ?: IslandPreviewState.NONE) == p },
+                        labelFor = { p ->
+                            when (p) {
+                                IslandPreviewState.NONE -> "Off"
+                                IslandPreviewState.IDLE -> "Idle"
+                                IslandPreviewState.COMPACT -> "Compact"
+                                IslandPreviewState.EXPANDED -> "Expanded"
+                                IslandPreviewState.VOLUME -> "Volume"
+                            }
+                        },
+                        onSelect = { p ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            preferences.setForcedPreviewState(if (p == IslandPreviewState.NONE) null else p)
+                        },
+                    )
+                }
+            }
+        }
+
+        item(key = "expandedCardPositionGroup") {
+            AppleSettingsGroup(title = "EXPANDED CARD POSITION (CAMERA AVOIDANCE)") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Expanded Position Mode",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                            color = AppleColors.LabelPrimary,
+                        )
+                        Text(
+                            text = "Reset",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AppleColors.Blue,
+                            modifier = Modifier.clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                preferences.resetExpandedPosition()
+                            },
+                        )
+                    }
+                    val positionModes = listOf(
+                        IslandPreferences.EXPANDED_POSITION_MODE_ON_CAMERA,
+                        IslandPreferences.EXPANDED_POSITION_MODE_BELOW_CAMERA,
+                        IslandPreferences.EXPANDED_POSITION_MODE_CUSTOM,
+                    )
+                    AppleSegmentedControl(
+                        options = positionModes,
+                        isSelected = { mode -> expandedMode == mode },
+                        labelFor = { mode ->
+                            when (mode) {
+                                IslandPreferences.EXPANDED_POSITION_MODE_ON_CAMERA -> "On Camera"
+                                IslandPreferences.EXPANDED_POSITION_MODE_BELOW_CAMERA -> "Below Punch-Hole"
+                                else -> "Custom Offset"
+                            }
+                        },
+                        onSelect = { mode ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            preferences.setExpandedPositionMode(mode)
+                        },
+                    )
+                }
+                AppleHairlineDivider(hasLeadingIcon = false)
+                AppleSettingsToggleRow(
+                    title = "Preview Expanded Position",
+                    checked = previewExpanded,
+                    onCheckedChange = { preferences.setPreviewExpandedOverride(it) },
+                )
+                if (expandedMode == IslandPreferences.EXPANDED_POSITION_MODE_CUSTOM || expandedMode == IslandPreferences.EXPANDED_POSITION_MODE_BELOW_CAMERA) {
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Expanded Vertical Offset (Y)",
+                        value = expandedY,
+                        range = IslandPreferences.EXPANDED_OFFSET_Y_RANGE,
+                        valueText = if (expandedY > 0) "+${expandedY.roundToInt()} dp" else "${expandedY.roundToInt()} dp",
+                        onValueChange = {
+                            preferences.setPreviewExpandedOverride(true)
+                            preferences.setExpandedOffsetY(it)
+                        },
+                    )
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Expanded Horizontal Offset (X)",
+                        value = expandedX,
+                        range = IslandPreferences.EXPANDED_OFFSET_X_RANGE,
+                        valueText = if (expandedX > 0) "+${expandedX.roundToInt()} dp" else "${expandedX.roundToInt()} dp",
+                        onValueChange = {
+                            preferences.setPreviewExpandedOverride(true)
+                            preferences.setExpandedOffsetX(it)
+                        },
+                    )
+                }
+            }
+        }
+
+        if (custom.sizeMode == IslandCustomConfig.SIZE_MODE_CUSTOM) {
+            item(key = "customDimensionsGroup") {
+                AppleSettingsGroup(title = "CUSTOM DIMENSIONS & CORNERS") {
+                    AppleSliderWithStepRow(
+                        label = "Idle Width",
+                        value = custom.idleWidthDp,
+                        range = IslandCustomConfig.IDLE_WIDTH_RANGE,
+                        valueText = "${custom.idleWidthDp.roundToInt()} dp",
+                        onValueChange = { preferences.updateCustomConfig(idleWidthDp = it) },
+                    )
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Pill Height",
+                        value = custom.idleHeightDp,
+                        range = IslandCustomConfig.IDLE_HEIGHT_RANGE,
+                        valueText = "${custom.idleHeightDp.roundToInt()} dp",
+                        onValueChange = { preferences.updateCustomConfig(idleHeightDp = it) },
+                    )
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Active / Compact Width",
+                        value = custom.compactWidthDp,
+                        range = IslandCustomConfig.COMPACT_WIDTH_RANGE,
+                        valueText = "${custom.compactWidthDp.roundToInt()} dp",
+                        onValueChange = { preferences.updateCustomConfig(compactWidthDp = it) },
+                    )
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Expanded Width",
+                        value = custom.expandedWidthDp,
+                        range = IslandCustomConfig.EXPANDED_WIDTH_RANGE,
+                        valueText = "${custom.expandedWidthDp.roundToInt()} dp",
+                        onValueChange = { preferences.updateCustomConfig(expandedWidthDp = it) },
+                    )
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Expanded Height",
+                        value = custom.expandedHeightDp,
+                        range = IslandCustomConfig.EXPANDED_HEIGHT_RANGE,
+                        valueText = "${custom.expandedHeightDp.roundToInt()} dp",
+                        onValueChange = { preferences.updateCustomConfig(expandedHeightDp = it) },
+                    )
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Volume HUD Width",
+                        value = custom.volumeWidthDp,
+                        range = IslandCustomConfig.VOLUME_WIDTH_RANGE,
+                        valueText = "${custom.volumeWidthDp.roundToInt()} dp",
+                        onValueChange = { preferences.updateCustomConfig(volumeWidthDp = it) },
+                    )
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSettingsToggleRow(
+                        title = "Auto Pill Corners",
+                        checked = custom.autoCornerRadius,
+                        onCheckedChange = { preferences.updateCustomConfig(autoCornerRadius = it) },
+                    )
+                    if (!custom.autoCornerRadius) {
+                        AppleHairlineDivider(hasLeadingIcon = false)
+                        AppleSliderWithStepRow(
+                            label = "Corner Radius",
+                            value = custom.cornerRadiusDp,
+                            range = IslandCustomConfig.CORNER_RADIUS_RANGE,
+                            valueText = "${custom.cornerRadiusDp.roundToInt()} dp",
+                            onValueChange = { preferences.updateCustomConfig(cornerRadiusDp = it) },
+                            enabled = !custom.autoCornerRadius,
+                        )
+                    }
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Horizontal Offset (X)",
+                        value = custom.offsetXDp,
+                        range = IslandCustomConfig.OFFSET_X_RANGE,
+                        valueText = if (custom.offsetXDp > 0) "+${custom.offsetXDp.roundToInt()} dp" else "${custom.offsetXDp.roundToInt()} dp",
+                        onValueChange = { preferences.updateCustomConfig(offsetXDp = it) },
+                    )
+                    AppleHairlineDivider(hasLeadingIcon = false)
+                    AppleSliderWithStepRow(
+                        label = "Vertical Offset (Y)",
+                        value = custom.offsetYDp,
+                        range = IslandCustomConfig.OFFSET_Y_RANGE,
+                        valueText = if (custom.offsetYDp > 0) "+${custom.offsetYDp.roundToInt()} dp" else "${custom.offsetYDp.roundToInt()} dp",
+                        onValueChange = { preferences.updateCustomConfig(offsetYDp = it) },
+                    )
+                }
+            }
+        }
+
         item(key = "presetsPosition") {
             AppleSettingsGroup(title = "PRESETS & POSITION") {
                 AppleSegmentedControl(
@@ -135,37 +402,17 @@ internal fun IslandLayoutScreen(
                     },
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
-                AppleHairlineDivider(hasLeadingIcon = false)
-                AppleSliderRow(
-                    label = "Horizontal",
-                    value = config.offsetX,
-                    range = IslandConfig.OFFSET_X_RANGE,
-                    valueText = if (config.offsetX > 0) "+${config.offsetX} dp" else "${config.offsetX} dp",
-                    onValueChange = { preferences.update(offsetX = it) },
-                )
-                AppleHairlineDivider(hasLeadingIcon = false)
-                AppleSliderRow(
-                    label = "Vertical",
-                    value = config.offsetY,
-                    range = IslandConfig.OFFSET_Y_RANGE,
-                    valueText = "${config.offsetY} dp",
-                    onValueChange = { preferences.update(offsetY = it) },
-                )
-                AppleHairlineDivider(hasLeadingIcon = false)
-                AppleSliderRow(
-                    label = "Width",
-                    value = config.pillWidth,
-                    range = IslandConfig.PILL_WIDTH_RANGE,
-                    valueText = "${config.pillWidth} dp",
-                    onValueChange = { preferences.update(pillWidth = it) },
-                )
-                AppleHairlineDivider(hasLeadingIcon = false)
-                AppleSliderRow(
-                    label = "Height",
-                    value = config.pillHeight,
-                    range = IslandConfig.PILL_HEIGHT_RANGE,
-                    valueText = "${config.pillHeight} dp",
-                    onValueChange = { preferences.update(pillHeight = it) },
+            }
+        }
+
+        item(key = "resetDefaultGroup") {
+            AppleSettingsGroup {
+                AppleActionRow(
+                    title = "Reset to iOS Default",
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        preferences.resetToIosDefault()
+                    },
                 )
             }
         }
@@ -273,10 +520,106 @@ internal fun IslandLayoutScreen(
                             }
                         },
                         onSelect = { mode ->
-                            preferences.update(landscapeBehavior = mode)
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val targetPosMode = if (mode == IslandConfig.LANDSCAPE_TOP_CENTER) {
+                                IslandPreferences.LANDSCAPE_POSITION_TOP
+                            } else {
+                                IslandPreferences.LANDSCAPE_POSITION_CAMERA
+                            }
+                            preferences.setLandscapePositionMode(targetPosMode)
                         },
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppleSliderWithStepRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    valueText: String,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                color = if (enabled) AppleColors.LabelPrimary else AppleColors.LabelSecondary.copy(alpha = 0.5f),
+            )
+            Text(
+                text = valueText,
+                fontSize = 15.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) AppleColors.Blue else AppleColors.LabelSecondary.copy(alpha = 0.5f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(AppleColors.SurfaceElevated)
+                    .clickable(enabled = enabled && value > range.start) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onValueChange((value - 1f).coerceIn(range))
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "-",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (enabled && value > range.start) AppleColors.LabelPrimary else AppleColors.LabelSecondary.copy(alpha = 0.3f),
+                )
+            }
+
+            androidx.compose.material3.Slider(
+                value = value,
+                onValueChange = onValueChange,
+                valueRange = range,
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+            )
+
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(AppleColors.SurfaceElevated)
+                    .clickable(enabled = enabled && value < range.endInclusive) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onValueChange((value + 1f).coerceIn(range))
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "+",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (enabled && value < range.endInclusive) AppleColors.LabelPrimary else AppleColors.LabelSecondary.copy(alpha = 0.3f),
+                )
             }
         }
     }

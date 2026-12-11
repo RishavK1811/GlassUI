@@ -2,6 +2,7 @@ package com.rishav.glassui
 
 import android.content.Intent
 import android.graphics.Color
+
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -31,12 +32,30 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         window.isNavigationBarContrastEnforced = false
+
+        applyHighestRefreshRate()
+
         setContent {
             GlassUITheme {
                 GlassAppScreen(
                     initialRoute = requestedRoute,
                     routeToken = routeToken,
                 )
+            }
+        }
+    }
+
+    private fun applyHighestRefreshRate() {
+        runCatching {
+            @Suppress("DEPRECATION")
+            val activeDisplay = display ?: windowManager.defaultDisplay ?: return@runCatching
+
+            val supportedModes = activeDisplay.supportedModes ?: return@runCatching
+            val bestMode = supportedModes.maxByOrNull { it.refreshRate } ?: return@runCatching
+            val params = window.attributes
+            if (params.preferredDisplayModeId != bestMode.modeId) {
+                params.preferredDisplayModeId = bestMode.modeId
+                window.attributes = params
             }
         }
     }

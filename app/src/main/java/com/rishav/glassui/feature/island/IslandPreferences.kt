@@ -7,6 +7,126 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class IslandPreviewState {
+    NONE,
+    IDLE,
+    COMPACT,
+    EXPANDED,
+    VOLUME,
+}
+
+@Immutable
+data class ResolvedIslandCustomConfig(
+    val sizeMode: String,
+    val idleWidthDp: Float,
+    val idleHeightDp: Float,
+    val compactWidthDp: Float,
+    val expandedWidthDp: Float,
+    val expandedHeightDp: Float,
+    val volumeWidthDp: Float,
+    val cornerRadiusDp: Float,
+    val autoCornerRadius: Boolean,
+    val offsetXDp: Float,
+    val offsetYDp: Float,
+)
+
+@Immutable
+data class IslandCustomConfig(
+    val sizeMode: String = SIZE_MODE_IOS_DEFAULT,
+    val idleWidthDp: Float = DEFAULT_IDLE_WIDTH_DP,
+    val idleHeightDp: Float = DEFAULT_IDLE_HEIGHT_DP,
+    val compactWidthDp: Float = DEFAULT_COMPACT_WIDTH_DP,
+    val expandedWidthDp: Float = DEFAULT_EXPANDED_WIDTH_DP,
+    val expandedHeightDp: Float = DEFAULT_EXPANDED_HEIGHT_DP,
+    val volumeWidthDp: Float = DEFAULT_VOLUME_WIDTH_DP,
+    val cornerRadiusDp: Float = DEFAULT_CORNER_RADIUS_DP,
+    val autoCornerRadius: Boolean = DEFAULT_AUTO_CORNER_RADIUS,
+    val offsetXDp: Float = DEFAULT_OFFSET_X_DP,
+    val offsetYDp: Float = DEFAULT_OFFSET_Y_DP,
+) {
+    companion object {
+        const val SIZE_MODE_IOS_DEFAULT = "IOS_DEFAULT"
+        const val SIZE_MODE_SLIM = "SLIM"
+        const val SIZE_MODE_CUSTOM = "CUSTOM"
+
+        const val DEFAULT_IDLE_WIDTH_DP = 124f
+        const val DEFAULT_IDLE_HEIGHT_DP = 36f
+        const val DEFAULT_COMPACT_WIDTH_DP = 196f
+        const val DEFAULT_EXPANDED_WIDTH_DP = 356f
+        const val DEFAULT_EXPANDED_HEIGHT_DP = 164f
+        const val DEFAULT_VOLUME_WIDTH_DP = 214f
+        const val DEFAULT_CORNER_RADIUS_DP = 18f
+        const val DEFAULT_AUTO_CORNER_RADIUS = true
+        const val DEFAULT_OFFSET_X_DP = 0f
+        const val DEFAULT_OFFSET_Y_DP = 0f
+
+        val SIZE_MODE_OPTIONS = listOf(
+            SIZE_MODE_IOS_DEFAULT,
+            SIZE_MODE_SLIM,
+            SIZE_MODE_CUSTOM,
+        )
+
+        val IDLE_WIDTH_RANGE = 90f..220f
+        val IDLE_HEIGHT_RANGE = 24f..56f
+        val COMPACT_WIDTH_RANGE = 150f..300f
+        val EXPANDED_WIDTH_RANGE = 260f..380f
+        val EXPANDED_HEIGHT_RANGE = 110f..240f
+        val VOLUME_WIDTH_RANGE = 160f..280f
+        val CORNER_RADIUS_RANGE = 8f..44f
+        val OFFSET_X_RANGE = -60f..60f
+        val OFFSET_Y_RANGE = -20f..60f
+    }
+
+    fun resolveEffective(portraitScreenWidthDp: Int = 390): ResolvedIslandCustomConfig {
+        val maxExpW = (portraitScreenWidthDp - 16).toFloat().coerceAtLeast(240f)
+        return when (sizeMode) {
+            SIZE_MODE_SLIM -> ResolvedIslandCustomConfig(
+                sizeMode = sizeMode,
+                idleWidthDp = 112f,
+                idleHeightDp = 30f,
+                compactWidthDp = 180f,
+                expandedWidthDp = minOf(330f, maxExpW),
+                expandedHeightDp = 140f,
+                volumeWidthDp = 180f,
+                cornerRadiusDp = 15f,
+                autoCornerRadius = true,
+                offsetXDp = offsetXDp,
+                offsetYDp = offsetYDp,
+            )
+            SIZE_MODE_CUSTOM -> {
+                val effHeight = idleHeightDp.coerceIn(IDLE_HEIGHT_RANGE)
+                val effCorner = if (autoCornerRadius) effHeight / 2f else cornerRadiusDp.coerceIn(CORNER_RADIUS_RANGE)
+                ResolvedIslandCustomConfig(
+                    sizeMode = sizeMode,
+                    idleWidthDp = idleWidthDp.coerceIn(IDLE_WIDTH_RANGE),
+                    idleHeightDp = effHeight,
+                    compactWidthDp = compactWidthDp.coerceIn(COMPACT_WIDTH_RANGE),
+                    expandedWidthDp = expandedWidthDp.coerceIn(EXPANDED_WIDTH_RANGE).coerceAtMost(maxExpW),
+                    expandedHeightDp = expandedHeightDp.coerceIn(EXPANDED_HEIGHT_RANGE),
+                    volumeWidthDp = volumeWidthDp.coerceIn(VOLUME_WIDTH_RANGE),
+                    cornerRadiusDp = effCorner,
+                    autoCornerRadius = autoCornerRadius,
+                    offsetXDp = offsetXDp.coerceIn(OFFSET_X_RANGE),
+                    offsetYDp = offsetYDp.coerceIn(OFFSET_Y_RANGE),
+                )
+            }
+            else -> ResolvedIslandCustomConfig(
+                sizeMode = SIZE_MODE_IOS_DEFAULT,
+                idleWidthDp = DEFAULT_IDLE_WIDTH_DP,
+                idleHeightDp = DEFAULT_IDLE_HEIGHT_DP,
+                compactWidthDp = DEFAULT_COMPACT_WIDTH_DP,
+                expandedWidthDp = minOf(DEFAULT_EXPANDED_WIDTH_DP, maxExpW),
+                expandedHeightDp = DEFAULT_EXPANDED_HEIGHT_DP,
+                volumeWidthDp = DEFAULT_VOLUME_WIDTH_DP,
+                cornerRadiusDp = DEFAULT_CORNER_RADIUS_DP,
+                autoCornerRadius = true,
+                offsetXDp = 0f,
+                offsetYDp = 0f,
+            )
+        }
+    }
+}
+
 @Immutable
 data class IslandConfig(
     val offsetX: Int = DEFAULT_OFFSET_X,
@@ -36,6 +156,7 @@ data class IslandConfig(
     val enableIdleClock: Boolean = DEFAULT_ENABLE_IDLE_CLOCK,
     val enableIdleBattery: Boolean = DEFAULT_ENABLE_IDLE_BATTERY,
     val enableIdleAlarm: Boolean = DEFAULT_ENABLE_IDLE_ALARM,
+    val customConfig: IslandCustomConfig = IslandCustomConfig(),
 ) {
     companion object {
         const val DEFAULT_OFFSET_X = 0
@@ -103,6 +224,121 @@ class IslandPreferences private constructor(context: Context) {
     private val _blockedPackages = MutableStateFlow(readBlockedPackages())
     val blockedPackages: StateFlow<Set<String>> = _blockedPackages.asStateFlow()
 
+    private val _forcedPreviewState = MutableStateFlow<IslandPreviewState?>(null)
+    val forcedPreviewState: StateFlow<IslandPreviewState?> = _forcedPreviewState.asStateFlow()
+
+    private val _expandedPositionMode = MutableStateFlow(readExpandedPositionMode())
+    val expandedPositionMode: StateFlow<String> = _expandedPositionMode.asStateFlow()
+
+    private val _expandedOffsetXDp = MutableStateFlow(readExpandedOffsetXDp())
+    val expandedOffsetXDp: StateFlow<Float> = _expandedOffsetXDp.asStateFlow()
+
+    private val _expandedOffsetYDp = MutableStateFlow(readExpandedOffsetYDp())
+    val expandedOffsetYDp: StateFlow<Float> = _expandedOffsetYDp.asStateFlow()
+
+    private val _landscapePositionMode = MutableStateFlow(readLandscapePositionMode())
+    val landscapePositionMode: StateFlow<String> = _landscapePositionMode.asStateFlow()
+
+    private val _previewExpandedOverride = MutableStateFlow(false)
+    val previewExpandedOverride: StateFlow<Boolean> = _previewExpandedOverride.asStateFlow()
+
+    fun setForcedPreviewState(state: IslandPreviewState?) {
+        _forcedPreviewState.value = state
+    }
+
+    fun setPreviewExpandedOverride(enabled: Boolean) {
+        _previewExpandedOverride.value = enabled
+    }
+
+    fun setLandscapePositionMode(mode: String) {
+        val validMode = if (mode == LANDSCAPE_POSITION_TOP) LANDSCAPE_POSITION_TOP else LANDSCAPE_POSITION_CAMERA
+        if (_landscapePositionMode.value != validMode) {
+            _landscapePositionMode.value = validMode
+            prefs.edit { putString(KEY_LANDSCAPE_POSITION_MODE, validMode) }
+        }
+        val targetBehavior = if (validMode == LANDSCAPE_POSITION_TOP) {
+            IslandConfig.LANDSCAPE_TOP_CENTER
+        } else {
+            IslandConfig.LANDSCAPE_FOLLOW_CAMERA
+        }
+        if (_config.value.landscapeBehavior != targetBehavior) {
+            update(landscapeBehavior = targetBehavior)
+        }
+    }
+
+    fun setExpandedPositionMode(mode: String) {
+        val validMode = if (mode in EXPANDED_POSITION_MODE_OPTIONS) mode else DEFAULT_EXPANDED_POSITION_MODE
+        if (_expandedPositionMode.value == validMode) return
+        _expandedPositionMode.value = validMode
+        prefs.edit { putString(KEY_EXPANDED_POSITION_MODE, validMode) }
+    }
+
+    fun setExpandedOffsetX(dp: Float) {
+        val clamped = dp.coerceIn(EXPANDED_OFFSET_X_RANGE)
+        if (_expandedOffsetXDp.value == clamped) return
+        _expandedOffsetXDp.value = clamped
+        prefs.edit { putFloat(KEY_EXPANDED_OFFSET_X_DP, clamped) }
+    }
+
+    fun setExpandedOffsetY(dp: Float) {
+        val clamped = dp.coerceIn(EXPANDED_OFFSET_Y_RANGE)
+        if (_expandedOffsetYDp.value == clamped) return
+        _expandedOffsetYDp.value = clamped
+        prefs.edit { putFloat(KEY_EXPANDED_OFFSET_Y_DP, clamped) }
+    }
+
+    fun resetExpandedPosition() {
+        setExpandedPositionMode(DEFAULT_EXPANDED_POSITION_MODE)
+        setExpandedOffsetX(DEFAULT_EXPANDED_OFFSET_X_DP)
+        setExpandedOffsetY(DEFAULT_EXPANDED_OFFSET_Y_DP)
+    }
+
+    fun updateCustomConfig(
+        sizeMode: String = _config.value.customConfig.sizeMode,
+        idleWidthDp: Float = _config.value.customConfig.idleWidthDp,
+        idleHeightDp: Float = _config.value.customConfig.idleHeightDp,
+        compactWidthDp: Float = _config.value.customConfig.compactWidthDp,
+        expandedWidthDp: Float = _config.value.customConfig.expandedWidthDp,
+        expandedHeightDp: Float = _config.value.customConfig.expandedHeightDp,
+        volumeWidthDp: Float = _config.value.customConfig.volumeWidthDp,
+        cornerRadiusDp: Float = _config.value.customConfig.cornerRadiusDp,
+        autoCornerRadius: Boolean = _config.value.customConfig.autoCornerRadius,
+        offsetXDp: Float = _config.value.customConfig.offsetXDp,
+        offsetYDp: Float = _config.value.customConfig.offsetYDp,
+    ) {
+        val newCustom = IslandCustomConfig(
+            sizeMode = sizeMode,
+            idleWidthDp = idleWidthDp,
+            idleHeightDp = idleHeightDp,
+            compactWidthDp = compactWidthDp,
+            expandedWidthDp = expandedWidthDp,
+            expandedHeightDp = expandedHeightDp,
+            volumeWidthDp = volumeWidthDp,
+            cornerRadiusDp = cornerRadiusDp,
+            autoCornerRadius = autoCornerRadius,
+            offsetXDp = offsetXDp,
+            offsetYDp = offsetYDp,
+        )
+        if (newCustom == _config.value.customConfig) return
+        val next = _config.value.copy(customConfig = newCustom)
+        _config.value = next
+        writeConfig(next)
+    }
+
+    fun resetToIosDefault() {
+        val resetCustom = IslandCustomConfig()
+        val next = _config.value.copy(
+            offsetX = IslandConfig.DEFAULT_OFFSET_X,
+            offsetY = IslandConfig.DEFAULT_OFFSET_Y,
+            pillWidth = IslandConfig.DEFAULT_PILL_WIDTH,
+            pillHeight = IslandConfig.DEFAULT_PILL_HEIGHT,
+            customConfig = resetCustom,
+        )
+        if (next == _config.value) return
+        _config.value = next
+        writeConfig(next)
+    }
+
     fun update(
         offsetX: Int = _config.value.offsetX,
         offsetY: Int = _config.value.offsetY,
@@ -139,7 +375,7 @@ class IslandPreferences private constructor(context: Context) {
             }
             else -> normalizeLandscapeBehavior(landscapeBehavior)
         }
-        val next = IslandConfig(
+        val next = _config.value.copy(
             offsetX = offsetX.coerceIn(IslandConfig.OFFSET_X_RANGE),
             offsetY = offsetY.coerceIn(IslandConfig.OFFSET_Y_RANGE),
             pillWidth = pillWidth.coerceIn(IslandConfig.PILL_WIDTH_RANGE),
@@ -174,10 +410,7 @@ class IslandPreferences private constructor(context: Context) {
     }
 
     fun reset() {
-        val defaults = IslandConfig()
-        if (defaults == _config.value) return
-        _config.value = defaults
-        writeConfig(defaults)
+        resetToIosDefault()
     }
 
     fun toggleBlockedPackage(packageName: String) {
@@ -241,6 +474,18 @@ class IslandPreferences private constructor(context: Context) {
             putBoolean(KEY_ENABLE_IDLE_CLOCK, config.enableIdleClock)
             putBoolean(KEY_ENABLE_IDLE_BATTERY, config.enableIdleBattery)
             putBoolean(KEY_ENABLE_IDLE_ALARM, config.enableIdleAlarm)
+
+            putString(KEY_CUSTOM_SIZE_MODE, config.customConfig.sizeMode)
+            putFloat(KEY_CUSTOM_IDLE_WIDTH, config.customConfig.idleWidthDp)
+            putFloat(KEY_CUSTOM_IDLE_HEIGHT, config.customConfig.idleHeightDp)
+            putFloat(KEY_CUSTOM_COMPACT_WIDTH, config.customConfig.compactWidthDp)
+            putFloat(KEY_CUSTOM_EXPANDED_WIDTH, config.customConfig.expandedWidthDp)
+            putFloat(KEY_CUSTOM_EXPANDED_HEIGHT, config.customConfig.expandedHeightDp)
+            putFloat(KEY_CUSTOM_VOLUME_WIDTH, config.customConfig.volumeWidthDp)
+            putFloat(KEY_CUSTOM_CORNER_RADIUS, config.customConfig.cornerRadiusDp)
+            putBoolean(KEY_CUSTOM_AUTO_CORNER, config.customConfig.autoCornerRadius)
+            putFloat(KEY_CUSTOM_OFFSET_X, config.customConfig.offsetXDp)
+            putFloat(KEY_CUSTOM_OFFSET_Y, config.customConfig.offsetYDp)
         }
     }
 
@@ -256,6 +501,20 @@ class IslandPreferences private constructor(context: Context) {
     private fun readConfig(): IslandConfig {
         val savedLandscapeBehavior = normalizeLandscapeBehavior(
             prefs.getString(KEY_LANDSCAPE_BEHAVIOR, IslandConfig.DEFAULT_LANDSCAPE_BEHAVIOR),
+        )
+        val customConfig = IslandCustomConfig(
+            sizeMode = prefs.getString(KEY_CUSTOM_SIZE_MODE, IslandCustomConfig.SIZE_MODE_IOS_DEFAULT)
+                ?: IslandCustomConfig.SIZE_MODE_IOS_DEFAULT,
+            idleWidthDp = prefs.getFloat(KEY_CUSTOM_IDLE_WIDTH, IslandCustomConfig.DEFAULT_IDLE_WIDTH_DP),
+            idleHeightDp = prefs.getFloat(KEY_CUSTOM_IDLE_HEIGHT, IslandCustomConfig.DEFAULT_IDLE_HEIGHT_DP),
+            compactWidthDp = prefs.getFloat(KEY_CUSTOM_COMPACT_WIDTH, IslandCustomConfig.DEFAULT_COMPACT_WIDTH_DP),
+            expandedWidthDp = prefs.getFloat(KEY_CUSTOM_EXPANDED_WIDTH, IslandCustomConfig.DEFAULT_EXPANDED_WIDTH_DP),
+            expandedHeightDp = prefs.getFloat(KEY_CUSTOM_EXPANDED_HEIGHT, IslandCustomConfig.DEFAULT_EXPANDED_HEIGHT_DP),
+            volumeWidthDp = prefs.getFloat(KEY_CUSTOM_VOLUME_WIDTH, IslandCustomConfig.DEFAULT_VOLUME_WIDTH_DP),
+            cornerRadiusDp = prefs.getFloat(KEY_CUSTOM_CORNER_RADIUS, IslandCustomConfig.DEFAULT_CORNER_RADIUS_DP),
+            autoCornerRadius = prefs.getBoolean(KEY_CUSTOM_AUTO_CORNER, IslandCustomConfig.DEFAULT_AUTO_CORNER_RADIUS),
+            offsetXDp = prefs.getFloat(KEY_CUSTOM_OFFSET_X, IslandCustomConfig.DEFAULT_OFFSET_X_DP),
+            offsetYDp = prefs.getFloat(KEY_CUSTOM_OFFSET_Y, IslandCustomConfig.DEFAULT_OFFSET_Y_DP),
         )
         return IslandConfig(
             offsetX = prefs.getInt(KEY_OFFSET_X, IslandConfig.DEFAULT_OFFSET_X)
@@ -303,6 +562,7 @@ class IslandPreferences private constructor(context: Context) {
             enableIdleClock = prefs.getBoolean(KEY_ENABLE_IDLE_CLOCK, IslandConfig.DEFAULT_ENABLE_IDLE_CLOCK),
             enableIdleBattery = prefs.getBoolean(KEY_ENABLE_IDLE_BATTERY, IslandConfig.DEFAULT_ENABLE_IDLE_BATTERY),
             enableIdleAlarm = prefs.getBoolean(KEY_ENABLE_IDLE_ALARM, IslandConfig.DEFAULT_ENABLE_IDLE_ALARM),
+            customConfig = customConfig,
         )
     }
 
@@ -320,7 +580,54 @@ class IslandPreferences private constructor(context: Context) {
             IslandConfig.DEFAULT_ANIMATION_SPEED
         }
 
+    private fun readExpandedPositionMode(): String {
+        val raw = prefs.getString(KEY_EXPANDED_POSITION_MODE, DEFAULT_EXPANDED_POSITION_MODE)
+        return if (raw in EXPANDED_POSITION_MODE_OPTIONS) raw!! else DEFAULT_EXPANDED_POSITION_MODE
+    }
+
+    private fun readExpandedOffsetXDp(): Float =
+        prefs.getFloat(KEY_EXPANDED_OFFSET_X_DP, DEFAULT_EXPANDED_OFFSET_X_DP)
+            .coerceIn(EXPANDED_OFFSET_X_RANGE)
+
+    private fun readExpandedOffsetYDp(): Float =
+        prefs.getFloat(KEY_EXPANDED_OFFSET_Y_DP, DEFAULT_EXPANDED_OFFSET_Y_DP)
+            .coerceIn(EXPANDED_OFFSET_Y_RANGE)
+
+    private fun readLandscapePositionMode(): String {
+        val raw = prefs.getString(KEY_LANDSCAPE_POSITION_MODE, null)
+        if (raw != null) {
+            return if (raw == LANDSCAPE_POSITION_TOP) LANDSCAPE_POSITION_TOP else LANDSCAPE_POSITION_CAMERA
+        }
+        return if (readConfig().landscapeBehavior == IslandConfig.LANDSCAPE_TOP_CENTER) {
+            LANDSCAPE_POSITION_TOP
+        } else {
+            LANDSCAPE_POSITION_CAMERA
+        }
+    }
+
     companion object {
+        const val LANDSCAPE_POSITION_CAMERA = "CAMERA"
+        const val LANDSCAPE_POSITION_TOP = "TOP"
+        const val DEFAULT_LANDSCAPE_POSITION_MODE = LANDSCAPE_POSITION_CAMERA
+        private const val KEY_LANDSCAPE_POSITION_MODE = "landscape_position_mode"
+        const val EXPANDED_POSITION_MODE_ON_CAMERA = "ON_CAMERA"
+        const val EXPANDED_POSITION_MODE_BELOW_CAMERA = "BELOW_CAMERA"
+        const val EXPANDED_POSITION_MODE_CUSTOM = "CUSTOM"
+        const val DEFAULT_EXPANDED_POSITION_MODE = EXPANDED_POSITION_MODE_ON_CAMERA
+        const val DEFAULT_EXPANDED_OFFSET_X_DP = 0f
+        const val DEFAULT_EXPANDED_OFFSET_Y_DP = 28f
+        val EXPANDED_OFFSET_X_RANGE = -60f..60f
+        val EXPANDED_OFFSET_Y_RANGE = -20f..120f
+        val EXPANDED_POSITION_MODE_OPTIONS = listOf(
+            EXPANDED_POSITION_MODE_ON_CAMERA,
+            EXPANDED_POSITION_MODE_BELOW_CAMERA,
+            EXPANDED_POSITION_MODE_CUSTOM,
+        )
+
+        private const val KEY_EXPANDED_POSITION_MODE = "expanded_position_mode"
+        private const val KEY_EXPANDED_OFFSET_X_DP = "expanded_offset_x_dp"
+        private const val KEY_EXPANDED_OFFSET_Y_DP = "expanded_offset_y_dp"
+
         private const val PREFS_NAME = "glass_island_prefs"
         private const val KEY_OFFSET_X = "offset_x"
         private const val KEY_OFFSET_Y = "offset_y"
@@ -352,6 +659,18 @@ class IslandPreferences private constructor(context: Context) {
         private const val KEY_BLOCKED_PACKAGES = "blocked_packages"
         private const val KEY_HIDE_SYSTEM_POPUPS = "hide_system_popups"
         private const val KEY_SUPPRESSED_HEADS_UP = "suppressed_heads_up"
+
+        private const val KEY_CUSTOM_SIZE_MODE = "custom_size_mode"
+        private const val KEY_CUSTOM_IDLE_WIDTH = "custom_idle_width"
+        private const val KEY_CUSTOM_IDLE_HEIGHT = "custom_idle_height"
+        private const val KEY_CUSTOM_COMPACT_WIDTH = "custom_compact_width"
+        private const val KEY_CUSTOM_EXPANDED_WIDTH = "custom_expanded_width"
+        private const val KEY_CUSTOM_EXPANDED_HEIGHT = "custom_expanded_height"
+        private const val KEY_CUSTOM_VOLUME_WIDTH = "custom_volume_width"
+        private const val KEY_CUSTOM_CORNER_RADIUS = "custom_corner_radius"
+        private const val KEY_CUSTOM_AUTO_CORNER = "custom_auto_corner"
+        private const val KEY_CUSTOM_OFFSET_X = "custom_offset_x"
+        private const val KEY_CUSTOM_OFFSET_Y = "custom_offset_y"
 
         val DEFAULT_FINANCE_PACKAGES: Set<String> = setOf(
             "com.google.android.apps.nbu.paisa.user",

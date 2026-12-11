@@ -6,47 +6,65 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object AppleColors {
-    val Background = Color(0xFF000000)
-    val SurfaceGrouped = Color(0xFF1C1C1E)
-    val SurfaceElevated = Color(0xFF2C2C2E)
-    val Separator = Color(0xFF38383A)
-    val SwitchOff = Color(0xFF39393D)
-    val LabelPrimary = Color(0xFFFFFFFF)
-    val LabelSecondary = Color(0xFF8E8E93)
-    val LabelTertiary = Color(0xFF636366)
+    // Pitch-Black OLED & Layered Glass Palette
+    val Background = Color(0xFF060709)
+    val CardSurface = Color(0xFF111318)
+    val ElevatedSurface = Color(0xFF181B22)
+    val PillSurface = Color(0xFF1F232D)
+
+    // Specular Glass Border Tokens
+    val GlassBorderTop = Color(0x29FFFFFF) // Color.White.copy(alpha = 0.16f)
+    val GlassBorderBottom = Color(0x08FFFFFF) // Color.White.copy(alpha = 0.03f)
+
+    // Legacy Aliases for Full Backward Compatibility
+    val SurfaceGrouped = CardSurface
+    val SurfaceElevated = ElevatedSurface
+    val Separator = Color(0xFF2B2F3A)
+    val SwitchOff = Color(0xFF262A36)
+
+    // Refined Labels & Accents
+    val IceWhite = Color(0xFFF5F7FA)
+    val MutedSlate = Color(0xFF8A92A3)
+    val LabelPrimary = IceWhite
+    val LabelSecondary = MutedSlate
+    val LabelTertiary = Color(0xFF5A6273)
+
+    val NothingRed = Color(0xFFD71921)
+    val MatrixGreen = Color(0xFF00E676)
 
     val Blue = Color(0xFF0A84FF)
-    val Green = Color(0xFF30D158)
+    val Green = MatrixGreen
     val Orange = Color(0xFFFF9F0A)
-    val Red = Color(0xFFFF453A)
+    val Red = NothingRed
     val Purple = Color(0xFFBF5AF2)
     val Indigo = Color(0xFF5E5CE6)
     val Teal = Color(0xFF64D2FF)
-    val Gray = Color(0xFF636366)
+    val Gray = MutedSlate
 }
 
 private val AppleDarkColorScheme = darkColorScheme(
     primary = AppleColors.Blue,
     onPrimary = AppleColors.LabelPrimary,
-    secondary = AppleColors.Green,
+    secondary = AppleColors.MatrixGreen,
     onSecondary = AppleColors.LabelPrimary,
     background = AppleColors.Background,
     onBackground = AppleColors.LabelPrimary,
-    surface = AppleColors.SurfaceGrouped,
+    surface = AppleColors.CardSurface,
     onSurface = AppleColors.LabelPrimary,
-    surfaceVariant = AppleColors.SurfaceElevated,
+    surfaceVariant = AppleColors.ElevatedSurface,
     onSurfaceVariant = AppleColors.LabelSecondary,
     outline = AppleColors.Separator,
-    error = AppleColors.Red,
+    error = AppleColors.NothingRed,
 )
 
 private val AppleTypography = Typography(
     displaySmall = TextStyle(
-        fontSize = 34.sp,
+        fontSize = 32.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.5).sp,
         color = AppleColors.LabelPrimary,
@@ -76,6 +94,13 @@ private val AppleTypography = Typography(
         fontSize = 13.sp,
         fontWeight = FontWeight.Normal,
         letterSpacing = 0.4.sp,
+        color = AppleColors.LabelSecondary,
+    ),
+    labelSmall = TextStyle(
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Monospace,
+        letterSpacing = 1.2.sp,
         color = AppleColors.LabelSecondary,
     ),
 )

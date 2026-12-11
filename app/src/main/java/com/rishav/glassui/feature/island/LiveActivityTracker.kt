@@ -39,6 +39,7 @@ class LiveActivityTracker(context: Context) {
 
     private val appMetaCache = LruCache<String, CachedAppMeta>(MAX_CACHED_APPS)
     private val activeByKey = LinkedHashMap<String, TrackedEntry>()
+    private val dismissedConnectedCallKeys = HashSet<String>()
 
     private data class CachedAppMeta(
         val appName: String,
@@ -125,6 +126,7 @@ class LiveActivityTracker(context: Context) {
 
     fun onNotificationRemoved(key: String) {
         scope.launch {
+            dismissedConnectedCallKeys.remove(key)
             if (activeByKey.remove(key) != null) {
                 publishSorted()
             }
@@ -146,6 +148,55 @@ class LiveActivityTracker(context: Context) {
         }
     }
 
+    fun answerCall(key: String, intent: PendingIntent?) {
+        scope.launch {
+            dismissedConnectedCallKeys.add(key)
+            activeByKey.remove(key)
+            publishSorted()
+            if (intent != null) {
+                sendCallPendingIntent(appContext, intent)
+            }
+        }
+    }
+
+    fun declineCall(key: String, intent: PendingIntent?) {
+        scope.launch {
+            dismissedConnectedCallKeys.add(key)
+            activeByKey.remove(key)
+            publishSorted()
+            if (intent != null) {
+                sendCallPendingIntent(appContext, intent)
+            }
+        }
+    }
+
+    fun toggleMute(key: String, intent: PendingIntent?) {
+        if (intent != null) {
+            sendCallPendingIntent(appContext, intent)
+        } else {
+            runCatching {
+                val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                if (am != null) {
+                    am.isMicrophoneMute = !am.isMicrophoneMute
+                }
+            }
+        }
+    }
+
+    fun toggleSpeaker(key: String, intent: PendingIntent?) {
+        if (intent != null) {
+            sendCallPendingIntent(appContext, intent)
+        } else {
+            runCatching {
+                val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                if (am != null) {
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = !am.isSpeakerphoneOn
+                }
+            }
+        }
+    }
+
     fun triggerAction(action: IslandNotificationAction) {
         sendCallPendingIntent(appContext, action.actionIntent)
     }
@@ -161,6 +212,7 @@ class LiveActivityTracker(context: Context) {
 
     fun stop() {
         activeByKey.clear()
+        dismissedConnectedCallKeys.clear()
         _activities.value = emptyList()
         appMetaCache.evictAll()
         scope.cancel()
@@ -233,7 +285,8 @@ class LiveActivityTracker(context: Context) {
     private data class SemanticCallActions(
         val answerIntent: PendingIntent?,
         val declineIntent: PendingIntent?,
-        val secondaryAction: Notification.Action?,
+        val muteIntent: PendingIntent?,
+        val speakerIntent: PendingIntent?,
         val answerLabel: String,
         val declineLabel: String,
     )
@@ -244,32 +297,65 @@ class LiveActivityTracker(context: Context) {
         extras: Bundle,
         title: String,
         text: String,
-    ): LiveActivityState.CallActivity {
-        val semantic = extractSemanticCallActions(notification, extras)
-        val isIncoming = semantic.answerIntent != null
-        val appMeta = resolveAppMeta(sbn.packageName, notification)
-        val whenUtc = notification.`when`.takeIf { it > 0L } ?: sbn.postTime
-        val baseTimeMs = SystemClock.elapsedRealtime() + (whenUtc - System.currentTimeMillis())
-        val callerName = title.ifBlank { appMeta.appName }
-        val statusText = when {
-            isIncoming -> "Incoming"
-            text.isNotBlank() && !CALL_DURATION_ONLY_REGEX.matches(text) -> text
-            else -> "Ongoing"
+    ): LiveActivityState.CallActivity? {
+        val key = sbn.key
+        if (key in dismissedConnectedCallKeys) {
+            return null
         }
 
+        val showsOngoingChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
+        if (showsOngoingChronometer) {
+            dismissedConnectedCallKeys.add(key)
+            if (activeByKey.remove(key) != null) {
+                publishSorted()
+            }
+            return null
+        }
+
+        val semantic = extractSemanticCallActions(notification, extras)
+        val isIncoming = semantic.answerIntent != null
+
+        // Check if an existing incoming call lost its answerIntent (user answered from system UI)
+        val existingEntry = activeByKey[key]?.state as? LiveActivityState.CallActivity
+        if (existingEntry != null && existingEntry.isIncoming && !isIncoming) {
+            dismissedConnectedCallKeys.add(key)
+            activeByKey.remove(key)
+            publishSorted()
+            return null
+        }
+
+        // Check if outgoing call transitioned out of pre-pickup state
+        if (!isIncoming) {
+            val combined = "$title $text".lowercase()
+            val isDialing = combined.contains("dialing") ||
+                combined.contains("calling") ||
+                combined.contains("ringing") ||
+                combined.contains("outgoing")
+            val isDurationOnly = CALL_DURATION_ONLY_REGEX.matches(text.trim())
+            if (!isDialing || isDurationOnly) {
+                dismissedConnectedCallKeys.add(key)
+                activeByKey.remove(key)
+                publishSorted()
+                return null
+            }
+        }
+
+        val appMeta = resolveAppMeta(sbn.packageName, notification)
+        val callerName = title.ifBlank { appMeta.appName }
+        val statusText = if (isIncoming) "Incoming call" else "Calling..."
+
         return LiveActivityState.CallActivity(
-            key = sbn.key,
+            key = key,
             packageName = sbn.packageName,
             appName = appMeta.appName,
             callerName = callerName,
             statusText = statusText,
             isIncoming = isIncoming,
-            baseTimeMs = baseTimeMs,
-            isOngoingTimer = !isIncoming,
             appIcon = appMeta.appIcon,
             answerIntent = semantic.answerIntent,
             declineIntent = semantic.declineIntent,
-            secondaryAction = semantic.secondaryAction,
+            muteIntent = semantic.muteIntent,
+            speakerIntent = semantic.speakerIntent,
             answerLabel = semantic.answerLabel,
             declineLabel = semantic.declineLabel,
             contentIntent = notification.contentIntent,
@@ -280,22 +366,19 @@ class LiveActivityTracker(context: Context) {
         notification: Notification,
         extras: Bundle,
     ): SemanticCallActions {
-        // Priority 1: Android 12+ Notification.CallStyle intents (minSdk 31+ native extras)
         var answerIntent = getParcelableCompat(extras, Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)
         var declineIntent = getParcelableCompat(extras, Notification.EXTRA_DECLINE_INTENT, PendingIntent::class.java)
         val hangUpIntent = getParcelableCompat(extras, Notification.EXTRA_HANG_UP_INTENT, PendingIntent::class.java)
+        var muteIntent: PendingIntent? = null
+        var speakerIntent: PendingIntent? = null
         var answerLabel = "Answer"
         var declineLabel = "Decline"
+
         if (declineIntent == null && hangUpIntent != null) {
             declineIntent = hangUpIntent
             declineLabel = "End"
         }
 
-        val showsOngoingChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
-        val isOngoingCallStyle = hangUpIntent != null || showsOngoingChronometer
-
-        // Priority 2: Semantic label scan over notification.actions (order-independent across OEMs/VoIP)
-        var secondaryAction: Notification.Action? = null
         val rawActions = notification.actions.orEmpty()
         for (action in rawActions) {
             val intent = action.actionIntent ?: continue
@@ -315,10 +398,11 @@ class LiveActivityTracker(context: Context) {
                 titleLower.contains("answer") ||
                     titleLower.contains("accept") ||
                     titleLower.contains("pick") ||
-                    titleLower.contains("receive") ||
-                    titleLower.contains("join") ||
-                    (!isOngoingCallStyle && titleLower.contains("video"))
+                    titleLower.contains("receive")
                 )
+
+            val isMute = titleLower.contains("mute") || titleLower.contains("mic")
+            val isSpeaker = titleLower.contains("speaker") || titleLower.contains("audio") || titleLower.contains("handsfree")
 
             when {
                 isAnswer && answerIntent == null -> {
@@ -329,8 +413,11 @@ class LiveActivityTracker(context: Context) {
                     declineIntent = intent
                     declineLabel = rawLabel
                 }
-                !isAnswer && !isDecline && secondaryAction == null -> {
-                    secondaryAction = action
+                isMute && muteIntent == null -> {
+                    muteIntent = intent
+                }
+                isSpeaker && speakerIntent == null -> {
+                    speakerIntent = intent
                 }
             }
         }
@@ -338,7 +425,8 @@ class LiveActivityTracker(context: Context) {
         return SemanticCallActions(
             answerIntent = answerIntent,
             declineIntent = declineIntent,
-            secondaryAction = secondaryAction,
+            muteIntent = muteIntent,
+            speakerIntent = speakerIntent,
             answerLabel = answerLabel,
             declineLabel = declineLabel,
         )
@@ -455,20 +543,10 @@ class LiveActivityTracker(context: Context) {
         )
     }
 
-    private fun extractRideEtaBadge(combined: String): String {
-        val minMatch = ETA_MINUTES_REGEX.find(combined)
-        if (minMatch != null) {
-            val digits = minMatch.groupValues[1]
-            return "$digits min"
-        }
-        if (ARRIVING_REGEX.containsMatchIn(combined)) return "Arriving"
-        return "Live"
-    }
-
     private fun isNavigationLive(
         sbn: StatusBarNotification,
         notification: Notification,
-    ): Boolean = sbn.isOngoing || notification.category == Notification.CATEGORY_NAVIGATION
+    ): Boolean = sbn.isOngoing || (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
 
     private fun parseNavigation(
         sbn: StatusBarNotification,
@@ -478,28 +556,16 @@ class LiveActivityTracker(context: Context) {
         text: String,
         subText: String,
     ): LiveActivityState.NavigationActivity {
-        val combined = "$title $text $subText"
-        val distanceText = NAV_DISTANCE_REGEX.find(combined)?.value?.trim()
-            ?: title.takeIf { it.length <= 14 }.orEmpty().ifBlank { "Nav" }
-        val etaText = NAV_ETA_REGEX.find(subText.ifBlank { text })?.value?.trim()
-            ?: subText.ifBlank { "Navigating" }
-        val maneuverText = when {
-            text.isNotBlank() && text != distanceText -> text
-            title.isNotBlank() && title != distanceText -> title
-            else -> "Follow route"
-        }
-
-        val turnDrawable = runCatching {
-            notification.getLargeIcon()?.loadDrawable(appContext)
-                ?: notification.smallIcon?.loadDrawable(appContext)
-        }.getOrNull()
-        val turnIcon = drawableToImageBitmap(turnDrawable, maxPx = MAX_ICON_PX)
+        val turnIcon = extractTurnIcon(notification, extras)
         val appMeta = resolveAppMeta(sbn.packageName, notification)
+        val maneuverText = title.ifBlank { "Navigation active" }
+        val distanceText = text.ifBlank { subText }
+        val etaText = if (subText.isNotBlank() && subText != distanceText) subText else ""
 
         return LiveActivityState.NavigationActivity(
             key = sbn.key,
             packageName = sbn.packageName,
-            appName = appMeta.appName.ifBlank { "Maps" },
+            appName = appMeta.appName,
             maneuverText = maneuverText,
             distanceText = distanceText,
             etaText = etaText,
@@ -518,44 +584,132 @@ class LiveActivityTracker(context: Context) {
         subText: String,
         progressMax: Int,
     ): LiveActivityState.DownloadActivity {
-        val progress = extras.getInt(Notification.EXTRA_PROGRESS, 0).coerceIn(0, progressMax)
+        val progressVal = extras.getInt(Notification.EXTRA_PROGRESS, 0)
         val isIndeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)
-        val pct = if (progressMax > 0) ((progress * 100f) / progressMax).roundToInt().coerceIn(0, 100) else 0
-        val detail = subText.ifBlank { text }.ifBlank {
-            if (isIndeterminate) "In progress" else "$pct%"
-        }
         val appMeta = resolveAppMeta(sbn.packageName, notification)
+        val resolvedTitle = title.ifBlank { "Downloading..." }
+        val statusDetail = text.ifBlank { subText }
+
         return LiveActivityState.DownloadActivity(
             key = sbn.key,
             packageName = sbn.packageName,
             appName = appMeta.appName,
-            title = title.ifBlank { appMeta.appName },
-            progress = progress,
+            title = resolvedTitle,
+            progress = progressVal,
             maxProgress = progressMax,
             isIndeterminate = isIndeterminate,
-            statusDetail = detail,
+            statusDetail = statusDetail,
             appIcon = appMeta.appIcon,
             contentIntent = notification.contentIntent,
         )
+    }
+
+    private fun extractTurnIcon(
+        notification: Notification,
+        extras: Bundle,
+    ): ImageBitmap? {
+        val largeIcon = getParcelableCompat(extras, Notification.EXTRA_LARGE_ICON, Icon::class.java)
+        if (largeIcon != null) {
+            val bmp = renderIconToBitmap(largeIcon)
+            if (bmp != null) return bmp
+        }
+        val smallIcon = notification.smallIcon
+        if (smallIcon != null) {
+            val bmp = renderIconToBitmap(smallIcon)
+            if (bmp != null) return bmp
+        }
+        return null
     }
 
     private fun extractActions(
         notification: Notification,
         maxCount: Int,
     ): List<IslandNotificationAction> {
-        val raw = notification.actions ?: return emptyList()
-        val result = ArrayList<IslandNotificationAction>(maxCount)
-        for (action in raw) {
-            if (result.size >= maxCount) break
+        val rawActions = notification.actions.orEmpty()
+        if (rawActions.isEmpty()) return emptyList()
+
+        val result = ArrayList<IslandNotificationAction>()
+        for (action in rawActions) {
             val intent = action.actionIntent ?: continue
             val label = action.title?.toString()?.trim().orEmpty()
-            if (label.isEmpty()) continue
-            result.add(IslandNotificationAction(title = label, actionIntent = intent))
+            if (label.isBlank()) continue
+            val remoteInput = action.remoteInputs?.firstOrNull()
+            result.add(
+                IslandNotificationAction(
+                    title = label,
+                    actionIntent = intent,
+                    remoteInput = remoteInput,
+                ),
+            )
+            if (result.size >= maxCount) break
         }
         return result
     }
 
-    private fun isCategoryEnabled(state: LiveActivityState, config: IslandConfig): Boolean = when (state) {
+    private fun extractRideEtaBadge(combined: String): String {
+        val minMatch = RIDE_ETA_REGEX.find(combined)?.value
+        if (!minMatch.isNullOrBlank()) return minMatch.uppercase()
+        return "LIVE"
+    }
+
+    private fun resolveAppMeta(
+        packageName: String,
+        notification: Notification,
+    ): CachedAppMeta {
+        val cached = appMetaCache.get(packageName)
+        if (cached != null) return cached
+
+        var appName = runCatching {
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(
+                    packageName,
+                    android.content.pm.PackageManager.ApplicationInfoFlags.of(0),
+                )
+            } else {
+                packageManager.getApplicationInfo(packageName, 0)
+            }
+            packageManager.getApplicationLabel(appInfo).toString()
+        }.getOrNull().orEmpty()
+
+        if (appName.isBlank()) {
+            appName = packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        }
+
+        val smallIconBmp = renderIconToBitmap(notification.smallIcon)
+        val meta = CachedAppMeta(appName = appName, appIcon = smallIconBmp)
+        appMetaCache.put(packageName, meta)
+        return meta
+    }
+
+    private fun renderIconToBitmap(icon: Icon?): ImageBitmap? {
+        if (icon == null) return null
+        return runCatching {
+            val drawable = icon.loadDrawable(appContext) ?: return null
+            drawableToBitmap(drawable)
+        }.getOrNull()
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): ImageBitmap {
+        val w = drawable.intrinsicWidth.coerceAtLeast(1)
+        val h = drawable.intrinsicHeight.coerceAtLeast(1)
+        val bitmap = createBitmap(w, h)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, w, h)
+        drawable.draw(canvas)
+        return bitmap.asImageBitmap()
+    }
+
+    private fun publishSorted() {
+        val sorted = activeByKey.values
+            .map { it.state }
+            .sortedBy { it.priorityRank() }
+        _activities.value = sorted
+    }
+
+    private fun isCategoryEnabled(
+        activity: LiveActivityState,
+        config: IslandConfig,
+    ): Boolean = when (activity) {
         is LiveActivityState.CallActivity -> config.enableCalls
         is LiveActivityState.TimerActivity -> config.enableTimers
         is LiveActivityState.RideDeliveryActivity -> config.enableRidesDelivery
@@ -563,112 +717,102 @@ class LiveActivityTracker(context: Context) {
         is LiveActivityState.DownloadActivity -> config.enableDownloads
     }
 
-    private fun publishSorted() {
-        _activities.value = activeByKey.values
-            .sortedWith(
-                compareBy<TrackedEntry> { it.state.priorityRank() }
-                    .thenByDescending { it.updatedAtMs },
-            )
-            .map { it.state }
-    }
-
-    private fun resolveAppMeta(pkg: String, notification: Notification): CachedAppMeta {
-        appMetaCache.get(pkg)?.let { cached ->
-            if (cached.appIcon != null) return cached
-        }
-        val appName = appMetaCache.get(pkg)?.appName ?: runCatching {
-            val info = packageManager.getApplicationInfo(pkg, 0)
-            packageManager.getApplicationLabel(info).toString()
-        }.getOrDefault(pkg)
-        val drawable = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
-            ?: runCatching { notification.smallIcon?.loadDrawable(appContext) }.getOrNull()
-        val decoded = drawableToImageBitmap(drawable, maxPx = MAX_ICON_PX)
-        val entry = CachedAppMeta(appName = appName, appIcon = decoded)
-        appMetaCache.put(pkg, entry)
-        return entry
-    }
-
-    private fun drawableToImageBitmap(drawable: Drawable?, maxPx: Int): ImageBitmap? {
-        if (drawable == null) return null
-        val intrinsicW = drawable.intrinsicWidth.takeIf { it > 0 } ?: maxPx
-        val intrinsicH = drawable.intrinsicHeight.takeIf { it > 0 } ?: maxPx
-        val maxSide = maxOf(intrinsicW, intrinsicH)
-        val scale = if (maxSide > maxPx) maxPx.toFloat() / maxSide else 1f
-        val width = (intrinsicW * scale).roundToInt().coerceIn(1, maxPx)
-        val height = (intrinsicH * scale).roundToInt().coerceIn(1, maxPx)
-
-        val bitmap = createBitmap(width, height)
-        val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, width, height)
-        drawable.draw(canvas)
-        return bitmap.asImageBitmap()
-    }
-
     private fun <T : Parcelable> getParcelableCompat(
         bundle: Bundle,
         key: String,
         clazz: Class<T>,
-    ): T? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        bundle.getParcelable(key, clazz)
-    } else {
-        @Suppress("DEPRECATION")
-        bundle.getParcelable(key)
+    ): T? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            bundle.getParcelable(key, clazz)
+        } else {
+            @Suppress("DEPRECATION")
+            bundle.getParcelable(key) as? T
+        }
     }
 
-    private companion object {
-        const val MAX_ICON_PX = 64
-        const val MAX_CACHED_APPS = 16
-        const val MAPS_PACKAGE = "com.google.android.apps.maps"
+    companion object {
+        private const val MAX_CACHED_APPS = 32
+        private const val MAPS_PACKAGE = "com.google.android.apps.maps"
 
-        val CALL_PACKAGES = setOf(
+        private val CALL_PACKAGES = setOf(
             "com.google.android.dialer",
             "com.android.dialer",
             "com.samsung.android.incallui",
-            "com.android.incallui",
-            "com.oneplus.dialer",
-            "com.oplus.dialer",
             "com.whatsapp",
             "com.whatsapp.w4b",
+            "com.telegram.messenger",
             "org.telegram.messenger",
-            "org.telegram.messenger.web",
-            "com.google.android.apps.tachyon",
-            "com.google.android.apps.meetings",
+            "com.facebook.orca",
+            "com.truecaller",
+            "com.instagram.android",
+            "com.skype.raider",
             "com.discord",
+            "com.google.android.apps.tachyon",
+            "com.viber.voip",
+            "com.microsoft.teams",
         )
 
-        val CLOCK_PACKAGES = setOf(
+        private val CLOCK_PACKAGES = setOf(
             "com.google.android.deskclock",
-            "com.sec.android.app.clockpackage",
             "com.android.deskclock",
+            "com.sec.android.app.clockpackage",
             "com.coloros.alarmclock",
+            "com.miui.clock",
             "com.oneplus.deskclock",
-            "com.huawei.deskclock",
         )
 
-        val RIDE_DELIVERY_BRANDS = mapOf(
-            "com.ubercab" to RideBrand("Uber", 0xFF30D158),
-            "com.olacabs.customer" to RideBrand("Ola", 0xFFCDE700),
-            "com.rapido.passenger" to RideBrand("Rapido", 0xFFF9C935),
-            "in.swiggy.android" to RideBrand("Swiggy", 0xFFFF6E14),
-            "com.application.zomato" to RideBrand("Zomato", 0xFFE23744),
-            "com.grofers.customerapp" to RideBrand("Blinkit", 0xFFF8CB46),
-            "com.zeptoconsumerapp" to RideBrand("Zepto", 0xFFA855F7),
-            "com.bigbasket.mobileapp" to RideBrand("BigBasket", 0xFF84C225),
+        private val RIDE_DELIVERY_BRANDS = mapOf(
+            "com.ubercab" to RideBrand("Uber", 0xFF000000),
+            "com.ubercab.eats" to RideBrand("Uber Eats", 0xFF06C167),
+            "com.swiggy.consumer" to RideBrand("Swiggy", 0xFFFC8019),
+            "com.application.zomato" to RideBrand("Zomato", 0xFFCB202D),
+            "com.olacabs.customer" to RideBrand("Ola", 0xFF000000),
+            "com.rapido.passenger" to RideBrand("Rapido", 0xFFF9C933),
+            "com.door-dash" to RideBrand("DoorDash", 0xFFFF3008),
+            "com.instacart.client" to RideBrand("Instacart", 0xFF008938),
+            "com.grabtaxi.passenger" to RideBrand("Grab", 0xFF00B14F),
+            "com.gojek.app" to RideBrand("Gojek", 0xFF00AA13),
+            "com.cabify.rider" to RideBrand("Cabify", 0xFF7152D9),
+            "com.bolt.delivery" to RideBrand("Bolt", 0xFF34D186),
+            "ee.mtakso.client" to RideBrand("Bolt", 0xFF34D186),
         )
 
-        val CALL_CUE_REGEX = Regex("(?i)\\b(incoming|ongoing|calling|ringing|voice call|video call|call in progress)\\b")
-        val CALL_DURATION_ONLY_REGEX = Regex("^\\d{1,2}:\\d{2}(?::\\d{2})?$")
+        private val CALL_CUE_REGEX = Regex(
+            "incoming|call|dialing|calling|ringing|voice|voip|video call",
+            RegexOption.IGNORE_CASE,
+        )
 
-        val TIMER_ACTIVE_REGEX = Regex("(?i)\\b(timer|stopwatch|paused|remaining|elapsed)\\b")
-        val TIMER_PAUSED_REGEX = Regex("(?i)\\bpaused\\b")
-        val TIMER_CLOCK_REGEX = Regex("\\b\\d{1,2}:\\d{2}(?::\\d{2})?\\b")
+        private val CALL_DURATION_ONLY_REGEX = Regex(
+            "^\\d{1,2}:\\d{2}(?::\\d{2})?$"
+        )
 
-        val RIDE_LIVE_CUE_REGEX = Regex("(?i)(\\b\\d+\\s*(?:min|mins|minute|minutes)\\b|\\b(arriving|on the way|picked up|out for delivery|driver|rider|reaching|away|otp|pin)\\b)")
-        val ETA_MINUTES_REGEX = Regex("(?i)\\b(\\d{1,3})\\s*(?:min|mins|minute|minutes)\\b")
-        val ARRIVING_REGEX = Regex("(?i)\\b(arriving|arrived|at doorstep|reached)\\b")
-        val OTP_PIN_CUE_REGEX = Regex("(?i)(?:^|[^a-z0-9])(otp|pin|code|passcode)(?:$|[^a-z0-9])")
+        private val TIMER_ACTIVE_REGEX = Regex(
+            "timer|stopwatch|elapsed|remaining",
+            RegexOption.IGNORE_CASE,
+        )
 
-        val NAV_DISTANCE_REGEX = Regex("(?i)\\b\\d+(?:\\.\\d+)?\\s*(?:km|m|mi|ft|yd)\\b")
-        val NAV_ETA_REGEX = Regex("(?i)\\b\\d+\\s*(?:hr|hrs|h|min|mins|m)\\b(?:\\s*\\d+\\s*min)?")
+        private val TIMER_PAUSED_REGEX = Regex(
+            "paused|stopped|hold",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val TIMER_CLOCK_REGEX = Regex(
+            "\\d{1,2}:\\d{2}(?::\\d{2})?"
+        )
+
+        private val RIDE_LIVE_CUE_REGEX = Regex(
+            "arriving|on the way|picked up|driver|order|delivery|eta|min|mins|near",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val RIDE_ETA_REGEX = Regex(
+            "\\b\\d{1,2}\\s*(?:min|mins|minute|minutes)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val OTP_PIN_CUE_REGEX = Regex(
+            "pin|otp|code|lock",
+            RegexOption.IGNORE_CASE,
+        )
     }
 }

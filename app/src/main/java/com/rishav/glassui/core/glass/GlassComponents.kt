@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -65,6 +67,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -74,7 +77,7 @@ import androidx.compose.ui.unit.sp
 import com.rishav.glassui.ui.theme.AppleColors
 import kotlin.math.roundToInt
 
-private val GroupShape = RoundedCornerShape(12.dp)
+private val GroupShape = RoundedCornerShape(20.dp)
 private val IconBadgeShape = RoundedCornerShape(7.dp)
 private val SegmentedTrackShape = RoundedCornerShape(9.dp)
 private val SegmentedThumbShape = RoundedCornerShape(7.dp)
@@ -123,16 +126,17 @@ fun AppleSettingsGroup(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 4.dp, bottom = 7.dp),
+                    .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (!title.isNullOrBlank()) {
                     Text(
                         text = title.uppercase(),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Normal,
-                        letterSpacing = 0.4.sp,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.2.sp,
                         color = AppleColors.LabelSecondary,
                         maxLines = 1,
                     )
@@ -149,7 +153,17 @@ fun AppleSettingsGroup(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(GroupShape)
-                .background(AppleColors.SurfaceGrouped),
+                .background(AppleColors.CardSurface)
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            AppleColors.GlassBorderTop,
+                            AppleColors.GlassBorderBottom,
+                        ),
+                    ),
+                    shape = GroupShape,
+                ),
             content = content,
         )
 
@@ -158,8 +172,8 @@ fun AppleSettingsGroup(
                 text = footer,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
-                color = AppleColors.LabelSecondary,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 7.dp),
+                color = AppleColors.LabelTertiary,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
             )
         }
     }
@@ -661,47 +675,71 @@ fun AppleSubScreenScaffold(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .height(52.dp),
             ) {
                 val backInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
+                        .padding(start = 12.dp)
+                        .clip(CircleShape)
+                        .background(AppleColors.ElevatedSurface)
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(AppleColors.GlassBorderTop, AppleColors.GlassBorderBottom)
+                            ),
+                            shape = CircleShape,
+                        )
                         .clickable(
                             interactionSource = backInteraction,
                             indication = null,
                             onClick = onBack,
                         )
-                        .padding(start = 6.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(
                         imageVector = AppleIcons.ChevronLeft,
                         contentDescription = backLabel,
-                        tint = AppleColors.Blue,
-                        modifier = Modifier.size(24.dp),
+                        tint = AppleColors.IceWhite,
+                        modifier = Modifier.size(18.dp),
                     )
                     Text(
                         text = backLabel,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = AppleColors.Blue,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AppleColors.IceWhite,
                         maxLines = 1,
                     )
                 }
 
-                Text(
-                    text = title,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.2).sp,
-                    color = AppleColors.LabelPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(horizontal = 96.dp),
-                )
+                        .padding(horizontal = 120.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = title,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp,
+                        color = AppleColors.LabelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "GLASS UI",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 1.2.sp,
+                        color = AppleColors.LabelSecondary,
+                        maxLines = 1,
+                    )
+                }
 
                 if (trailingAction != null) {
                     Box(

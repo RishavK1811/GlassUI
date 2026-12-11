@@ -102,10 +102,10 @@ internal fun UnlockAnimationPillContent() {
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = alphaAnim.value }
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Canvas(modifier = Modifier.size(19.dp)) {
+        Canvas(modifier = Modifier.size(20.dp)) {
             val w = size.width
             val h = size.height
             val open = shackleOpen.value

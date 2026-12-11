@@ -16,6 +16,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -57,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -64,6 +66,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -612,20 +615,47 @@ private fun SettingsHubScreen(
                         .fillMaxWidth()
                         .statusBarsPadding()
                         .padding(top = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(
-                        text = "GlassUI",
-                        fontSize = 34.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.5).sp,
-                        color = AppleColors.LabelPrimary,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "GLASS UI",
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 1.5.sp,
+                            color = AppleColors.LabelPrimary,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (coreActive) AppleColors.MatrixGreen.copy(alpha = 0.16f) else AppleColors.NothingRed.copy(alpha = 0.16f))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (coreActive) AppleColors.MatrixGreen.copy(alpha = 0.4f) else AppleColors.NothingRed.copy(alpha = 0.4f),
+                                    shape = RoundedCornerShape(8.dp),
+                                )
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = if (coreActive) "ACTIVE" else "STANDBY",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 1.2.sp,
+                                color = if (coreActive) AppleColors.MatrixGreen else AppleColors.NothingRed,
+                            )
+                        }
+                    }
                     AppleSearchBar(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
-                        placeholder = "Search settings",
-                        containerColor = AppleColors.SurfaceGrouped,
+                        placeholder = "Search settings & controls...",
+                        containerColor = AppleColors.CardSurface,
                     )
                 }
             }
@@ -667,74 +697,98 @@ private fun SettingsHubScreen(
                     }
                 }
             } else {
-                item(key = "statusCard") {
-                    HubStatusCard(
+                item(key = "heroStatusCard") {
+                    HeroIslandStatusCard(
                         coreActive = coreActive,
                         onClick = { onNavigate(SettingsRoute.PERMISSIONS) },
                         modifier = Modifier.animateItem(),
                     )
                 }
 
-                item(key = "coreFeatures") {
-                    AppleSettingsGroup(modifier = Modifier.animateItem()) {
-                        AppleSettingsRow(
-                            title = "Island Layout & Motion",
+                item(key = "bentoRow1") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().animateItem(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        BentoFeatureCard(
+                            title = "Island Layout",
+                            subtitle = "Position & Custom Sizes",
                             icon = AppleIcons.PillWidget,
                             iconColor = AppleColors.Blue,
                             onClick = { onNavigate(SettingsRoute.LAYOUT) },
+                            modifier = Modifier.weight(1f),
+                            badgeText = "CUSTOM",
                         )
-                        AppleHairlineDivider(hasLeadingIcon = true)
-                        AppleSettingsRow(
+                        BentoFeatureCard(
                             title = "Live Activities",
-                            valueText = "$activeLiveCount On",
+                            subtitle = "VoIP, Timers & Rides",
                             icon = AppleIcons.Timer,
                             iconColor = AppleColors.Orange,
                             onClick = { onNavigate(SettingsRoute.LIVE_ACTIVITIES) },
-                        )
-                        AppleHairlineDivider(hasLeadingIcon = true)
-                        AppleSettingsRow(
-                            title = "System Events & Idle",
-                            icon = AppleIcons.Radar,
-                            iconColor = AppleColors.Purple,
-                            onClick = { onNavigate(SettingsRoute.SYSTEM_IDLE) },
-                        )
-                        AppleHairlineDivider(hasLeadingIcon = true)
-                        AppleSettingsRow(
-                            title = "Nothing Widgets",
-                            subtitle = "Clock, Battery & Photo Frame",
-                            icon = AppleIcons.WidgetGrid,
-                            iconColor = Color(0xFFD71921),
-                            onClick = { onNavigate(SettingsRoute.WIDGETS) },
+                            modifier = Modifier.weight(1f),
+                            badgeText = "$activeLiveCount ON",
                         )
                     }
                 }
 
-                item(key = "controlSafety") {
-                    AppleSettingsGroup(modifier = Modifier.animateItem()) {
-                        AppleSettingsRow(
-                            title = "Privacy & Security",
-                            valueText = if (blockedCount > 0) "$blockedCount Hidden" else "Protected",
-                            icon = AppleIcons.Shield,
-                            iconColor = AppleColors.Green,
-                            onClick = { onNavigate(SettingsRoute.PRIVACY) },
+                item(key = "bentoRow2") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().animateItem(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        BentoFeatureCard(
+                            title = "System & Idle",
+                            subtitle = "Audio, Battery & Clock",
+                            icon = AppleIcons.Radar,
+                            iconColor = AppleColors.Purple,
+                            onClick = { onNavigate(SettingsRoute.SYSTEM_IDLE) },
+                            modifier = Modifier.weight(1f),
                         )
-                        AppleHairlineDivider(hasLeadingIcon = true)
-                        AppleSettingsRow(
-                            title = "Permissions & Setup",
-                            valueText = if (coreActive) "Ready" else "Required",
-                            valueColor = if (coreActive) AppleColors.Green else AppleColors.Orange,
+                        BentoFeatureCard(
+                            title = "Nothing Widgets",
+                            subtitle = "Clock, Battery & Photo",
+                            icon = AppleIcons.WidgetGrid,
+                            iconColor = AppleColors.NothingRed,
+                            onClick = { onNavigate(SettingsRoute.WIDGETS) },
+                            modifier = Modifier.weight(1f),
+                            badgeText = "WIDGETS",
+                        )
+                    }
+                }
+
+                item(key = "bentoRow3") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().animateItem(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        BentoFeatureCard(
+                            title = "Privacy & Block",
+                            subtitle = "Screen Share & OTPs",
+                            icon = AppleIcons.Shield,
+                            iconColor = AppleColors.MatrixGreen,
+                            onClick = { onNavigate(SettingsRoute.PRIVACY) },
+                            modifier = Modifier.weight(1f),
+                            badgeText = if (blockedCount > 0) "$blockedCount HIDDEN" else "PROTECTED",
+                        )
+                        BentoFeatureCard(
+                            title = "Permissions",
+                            subtitle = "Service Setup Status",
                             icon = AppleIcons.Accessibility,
-                            iconColor = AppleColors.Gray,
+                            iconColor = AppleColors.MutedSlate,
                             onClick = { onNavigate(SettingsRoute.PERMISSIONS) },
+                            modifier = Modifier.weight(1f),
+                            badgeText = if (coreActive) "READY" else "ACTION",
                         )
                     }
                 }
 
                 item(key = "footer") {
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "GlassUI · 100% Offline",
-                        fontSize = 12.sp,
+                        text = "GlassUI · Nothing OS Engine · 100% Offline",
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.8.sp,
                         color = AppleColors.LabelTertiary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth(),
@@ -776,25 +830,37 @@ private fun SettingsHubScreen(
 }
 
 @Composable
-private fun HubStatusCard(
+private fun HeroIslandStatusCard(
     coreActive: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val cardShape = RoundedCornerShape(20.dp)
     val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val cardBg by animateColorAsState(
-        targetValue = if (pressed) AppleColors.SurfaceElevated else AppleColors.SurfaceGrouped,
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.98f else 1.0f,
         animationSpec = tween(durationMillis = 90),
-        label = "hubStatusPress",
+        label = "heroPressScale",
     )
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(cardBg)
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(cardShape)
+            .background(AppleColors.CardSurface)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(AppleColors.GlassBorderTop, AppleColors.GlassBorderBottom)
+                ),
+                shape = cardShape,
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -803,52 +869,205 @@ private fun HubStatusCard(
                     onClick()
                 },
             )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
-                .size(width = 44.dp, height = 28.dp)
+                .size(width = 130.dp, height = 34.dp)
                 .clip(CircleShape)
-                .background(AppleColors.Background),
+                .background(Color.Black)
+                .border(
+                    width = 0.8.dp,
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = CircleShape,
+                )
+                .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (coreActive) AppleColors.Green else AppleColors.Orange),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF07080B)),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (coreActive) AppleColors.MatrixGreen else AppleColors.NothingRed),
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(modifier = Modifier.size(width = 2.dp, height = 8.dp).clip(CircleShape).background(AppleColors.IceWhite))
+                    Box(modifier = Modifier.size(width = 2.dp, height = 12.dp).clip(CircleShape).background(AppleColors.IceWhite))
+                    Box(modifier = Modifier.size(width = 2.dp, height = 6.dp).clip(CircleShape).background(AppleColors.IceWhite))
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Dynamic Island Service",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppleColors.LabelPrimary,
+                )
+                Text(
+                    text = if (coreActive) "Active · On-Device Processing" else "Tap to finish setup & permissions",
+                    fontSize = 13.sp,
+                    color = if (coreActive) AppleColors.MatrixGreen else AppleColors.Orange,
+                )
+            }
+            Icon(
+                imageVector = AppleIcons.ChevronRight,
+                contentDescription = null,
+                tint = AppleColors.LabelSecondary,
+                modifier = Modifier.size(16.dp),
             )
         }
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            listOf("120HZ", "0% IDLE DRAIN", "OFFLINE").forEach { tag ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AppleColors.ElevatedSurface)
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = tag,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.8.sp,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BentoFeatureCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    iconColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeText: String? = null,
+) {
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.97f else 1.0f,
+        animationSpec = tween(durationMillis = 90),
+        label = "bentoPressScale",
+    )
+    val cardShape = RoundedCornerShape(20.dp)
+
+    Column(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(cardShape)
+            .background(AppleColors.CardSurface)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(AppleColors.GlassBorderTop, AppleColors.GlassBorderBottom)
+                ),
+                shape = cardShape,
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.KeyboardTap)
+                    onClick()
+                },
+            )
+            .padding(16.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(iconColor.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (badgeText != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(AppleColors.ElevatedSurface)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = badgeText,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = "Dynamic Island",
-                fontSize = 17.sp,
+                text = title,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = (-0.2).sp,
                 color = AppleColors.LabelPrimary,
                 maxLines = 1,
             )
             Text(
-                text = if (coreActive) "Active · On-Device" else "Tap to finish permissions",
-                fontSize = 13.sp,
+                text = subtitle,
+                fontSize = 12.sp,
                 color = AppleColors.LabelSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-
-        Icon(
-            imageVector = AppleIcons.ChevronRight,
-            contentDescription = null,
-            tint = AppleColors.LabelTertiary,
-            modifier = Modifier.size(14.dp),
-        )
     }
 }
 

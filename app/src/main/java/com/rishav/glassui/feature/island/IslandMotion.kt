@@ -1,10 +1,14 @@
 package com.rishav.glassui.feature.island
 
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 
 @Immutable
 data class IslandTouchPhysics(
@@ -14,22 +18,21 @@ data class IslandTouchPhysics(
 )
 
 /**
- * Calibrated iOS asymmetric liquid spring motion presets scaled by the animation speed preference.
+ * Calibrated Apple ProMotion 120Hz liquid spring presets.
  */
 object IslandMotion {
-    const val EXPAND_WIDTH_DAMPING = 0.66f
-    const val EXPAND_WIDTH_STIFFNESS = 275f
-    const val EXPAND_HEIGHT_DAMPING = 0.68f
-    const val EXPAND_HEIGHT_STIFFNESS = 220f
-    const val EXPAND_CORNER_DAMPING = 0.74f
-    const val EXPAND_CORNER_STIFFNESS = 250f
+    const val EXPAND_DAMPING = 0.74f
+    const val EXPAND_STIFFNESS = 180f
 
-    const val COLLAPSE_WIDTH_DAMPING = 0.66f
-    const val COLLAPSE_WIDTH_STIFFNESS = 195f
-    const val COLLAPSE_HEIGHT_DAMPING = 0.70f
-    const val COLLAPSE_HEIGHT_STIFFNESS = 245f
-    const val COLLAPSE_CORNER_DAMPING = 0.72f
-    const val COLLAPSE_CORNER_STIFFNESS = 225f
+    val collapseEasing = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
+
+    const val PRESS_DOWN_DAMPING = 0.75f
+    const val PRESS_DOWN_STIFFNESS = 500f
+    const val PRESS_UP_DAMPING = 0.70f
+    const val PRESS_UP_STIFFNESS = 260f
+
+    const val VOLUME_DRAG_DAMPING = 0.92f
+    const val VOLUME_DRAG_STIFFNESS = 600f
 
     const val METABALL_DAMPING = 0.65f
     const val METABALL_STIFFNESS = 200f
@@ -40,7 +43,33 @@ object IslandMotion {
     const val MORPH_STIFFNESS = 300f
     const val REVEAL_DAMPING = 0.85f
     const val REVEAL_STIFFNESS = 360f
-    const val COLLAPSE_DAMPING = 0.82f
+
+    val expandDpSpring: SpringSpec<Dp> = spring(
+        dampingRatio = EXPAND_DAMPING,
+        stiffness = EXPAND_STIFFNESS,
+        visibilityThreshold = 0.005.dp,
+    )
+
+    val collapseDpSpec: FiniteAnimationSpec<Dp> = tween(
+        durationMillis = 680,
+        easing = collapseEasing,
+    )
+
+    val pressDownSpring: SpringSpec<Float> = spring(
+        dampingRatio = PRESS_DOWN_DAMPING,
+        stiffness = PRESS_DOWN_STIFFNESS,
+    )
+
+    val pressUpSpring: SpringSpec<Float> = spring(
+        dampingRatio = PRESS_UP_DAMPING,
+        stiffness = PRESS_UP_STIFFNESS,
+    )
+
+    val volumeDragSpring: SpringSpec<Float> = spring(
+        dampingRatio = VOLUME_DRAG_DAMPING,
+        stiffness = VOLUME_DRAG_STIFFNESS,
+        visibilityThreshold = 0.005f,
+    )
 
     val jellySpring: SpringSpec<Float> = spring(
         dampingRatio = 0.52f,
@@ -60,38 +89,41 @@ object IslandMotion {
 
     fun expandWidthDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Dp> =
         spring(
-            dampingRatio = EXPAND_WIDTH_DAMPING,
-            stiffness = EXPAND_WIDTH_STIFFNESS * stiffnessScale(animationSpeed),
+            dampingRatio = EXPAND_DAMPING,
+            stiffness = EXPAND_STIFFNESS * stiffnessScale(animationSpeed),
+            visibilityThreshold = 0.005.dp,
         )
 
     fun expandHeightDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Dp> =
         spring(
-            dampingRatio = EXPAND_HEIGHT_DAMPING,
-            stiffness = EXPAND_HEIGHT_STIFFNESS * stiffnessScale(animationSpeed),
+            dampingRatio = EXPAND_DAMPING,
+            stiffness = EXPAND_STIFFNESS * stiffnessScale(animationSpeed),
+            visibilityThreshold = 0.005.dp,
         )
 
     fun expandCornerDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Dp> =
         spring(
-            dampingRatio = EXPAND_CORNER_DAMPING,
-            stiffness = EXPAND_CORNER_STIFFNESS * stiffnessScale(animationSpeed),
+            dampingRatio = EXPAND_DAMPING,
+            stiffness = EXPAND_STIFFNESS * stiffnessScale(animationSpeed),
+            visibilityThreshold = 0.005.dp,
         )
 
-    fun collapseWidthDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Dp> =
-        spring(
-            dampingRatio = COLLAPSE_WIDTH_DAMPING,
-            stiffness = COLLAPSE_WIDTH_STIFFNESS * stiffnessScale(animationSpeed),
+    fun collapseWidthDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): FiniteAnimationSpec<Dp> =
+        tween(
+            durationMillis = 680,
+            easing = collapseEasing,
         )
 
-    fun collapseHeightDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Dp> =
-        spring(
-            dampingRatio = COLLAPSE_HEIGHT_DAMPING,
-            stiffness = COLLAPSE_HEIGHT_STIFFNESS * stiffnessScale(animationSpeed),
+    fun collapseHeightDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): FiniteAnimationSpec<Dp> =
+        tween(
+            durationMillis = 680,
+            easing = collapseEasing,
         )
 
-    fun collapseCornerDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Dp> =
-        spring(
-            dampingRatio = COLLAPSE_CORNER_DAMPING,
-            stiffness = COLLAPSE_CORNER_STIFFNESS * stiffnessScale(animationSpeed),
+    fun collapseCornerDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): FiniteAnimationSpec<Dp> =
+        tween(
+            durationMillis = 680,
+            easing = collapseEasing,
         )
 
     fun metaballSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Float> =
@@ -112,16 +144,17 @@ object IslandMotion {
             stiffness = MORPH_STIFFNESS * stiffnessScale(animationSpeed),
         )
 
-    fun collapseFloatSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Float> =
-        spring(
-            dampingRatio = COLLAPSE_DAMPING,
-            stiffness = COLLAPSE_CORNER_STIFFNESS * stiffnessScale(animationSpeed),
+    fun collapseFloatSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): FiniteAnimationSpec<Float> =
+        tween(
+            durationMillis = 680,
+            easing = collapseEasing,
         )
 
     fun revealFloatSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<Float> =
         spring(
             dampingRatio = REVEAL_DAMPING,
             stiffness = REVEAL_STIFFNESS * stiffnessScale(animationSpeed),
+            visibilityThreshold = 0.005f,
         )
 
     fun revealIntOffsetSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): SpringSpec<IntOffset> =

@@ -330,11 +330,12 @@ class MediaSessionTracker(
         overrideState: PlaybackState? = null,
         forceRefresh: Boolean = false,
     ) {
-        val next = controllers.firstOrNull {
+        val audioControllers = controllers.filter { isDedicatedAudioPlayer(it.packageName) }
+        val next = audioControllers.firstOrNull {
             resolveState(it, overrideToken, overrideState)?.state == PlaybackState.STATE_PLAYING
-        } ?: controllers.firstOrNull {
+        } ?: audioControllers.firstOrNull {
             resolveState(it, overrideToken, overrideState)?.state == PlaybackState.STATE_BUFFERING
-        } ?: controllers.firstOrNull {
+        } ?: audioControllers.firstOrNull {
             resolveState(it, overrideToken, overrideState)?.state == PlaybackState.STATE_PAUSED
         }
 
@@ -617,5 +618,89 @@ class MediaSessionTracker(
     private companion object {
         const val MAX_ART_PX = 96
         const val PAUSE_HIDE_DELAY_MS = 5_000L
+
+        val VIDEO_APP_PACKAGES = setOf(
+            "com.google.android.youtube",
+            "app.revanced.android.youtube",
+            "com.vanced.android.youtube",
+            "com.google.android.youtube.tv",
+            "com.google.android.apps.youtube.kids",
+            "com.mxtech.videoplayer.ad",
+            "com.mxtech.videoplayer.pro",
+            "org.videolan.vlc",
+            "com.bsplayer.bspandroid.free",
+            "com.kmplayer",
+            "video.player.videoplayer",
+            "in.krosbits.musicolet.video",
+            "com.miui.videoplayer",
+            "com.samsung.android.video",
+            "com.sec.android.app.videoplayer",
+            "com.coloros.video",
+            "com.oneplus.gallery",
+            "com.google.android.apps.photos",
+            "com.netflix.mediaclient",
+            "com.amazon.avod.thirdpartyclient",
+            "in.startv.hotstar",
+            "com.jio.media.ondemand",
+            "com.jiocinema.tv",
+            "com.sonyliv",
+            "com.graymatrix.did",
+            "com.mxtech.videoplayer",
+            "tv.twitch.android.app",
+            "com.crunchyroll.crunchyroid",
+            "com.instagram.android",
+            "com.facebook.katana",
+            "com.zhiliaoapp.musically",
+            "com.ss.android.ugc.trill",
+            "com.android.chrome",
+            "org.mozilla.firefox",
+            "com.brave.browser",
+            "com.opera.browser",
+            "com.microsoft.emmx",
+            "com.sec.android.app.sbrowser",
+        )
+
+        val KNOWN_AUDIO_PACKAGES = setOf(
+            "com.spotify.music",
+            "com.google.android.apps.youtube.music",
+            "app.revanced.android.apps.youtube.music",
+            "com.apple.android.music",
+            "com.jio.media.jiobeats",
+            "com.bsbportal.music",
+            "com.gaana",
+            "com.amazon.mp3",
+            "com.sec.android.app.music",
+            "com.miui.player",
+            "com.maxmpz.audioplayer",
+            "in.krosbits.musicolet",
+            "com.piyush.music",
+            "code.name.monkey.retromusic",
+            "com.shaiban.audioplayer.mplayer",
+            "com.foobar2000.foobar2000",
+            "com.audible.application",
+            "au.com.shiftyjelly.pocketcasts",
+            "com.soundcloud.android",
+        )
+
+        val VIDEO_KEYWORDS = listOf("video", "player.video", "gallery", "browser", "cinema")
+    }
+
+    private fun isDedicatedAudioPlayer(packageName: String): Boolean {
+        if (packageName.isBlank()) return false
+        val pkg = packageName.lowercase()
+
+        if (pkg in KNOWN_AUDIO_PACKAGES) return true
+        if (pkg in VIDEO_APP_PACKAGES) return false
+        if (VIDEO_KEYWORDS.any { keyword -> keyword in pkg }) return false
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val isAudioCategory = runCatching {
+                val appInfo = appContext.packageManager.getApplicationInfo(packageName, 0)
+                appInfo.category == android.content.pm.ApplicationInfo.CATEGORY_AUDIO
+            }.getOrDefault(false)
+            if (isAudioCategory) return true
+        }
+
+        return false
     }
 }
