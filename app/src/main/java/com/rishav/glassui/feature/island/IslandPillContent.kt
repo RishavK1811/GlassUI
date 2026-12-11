@@ -407,6 +407,72 @@ internal fun horizontalCollapsedHeightDp(
     }
 }
 
+internal fun isOnCameraPortraitExpanded(
+    isLandscape: Boolean,
+    expandedPositionMode: String,
+): Boolean = !isLandscape && expandedPositionMode == IslandPreferences.EXPANDED_POSITION_MODE_ON_CAMERA
+
+internal fun portraitExpandedWidthDp(
+    config: IslandConfig,
+    screenWidthDp: Int,
+): Int {
+    val maxSafeWidth = (screenWidthDp - 24).coerceAtMost(388).coerceAtLeast(160)
+    val resolved = config.customConfig.resolveEffective(screenWidthDp)
+    return if (resolved.sizeMode == IslandCustomConfig.SIZE_MODE_CUSTOM) {
+        resolved.expandedWidthDp.roundToInt().coerceIn(160, maxSafeWidth)
+    } else {
+        maxSafeWidth
+    }
+}
+
+internal fun resolveExpandedCardHeightDp(
+    primarySlot: IslandSlot?,
+    hasIdleWidget: Boolean,
+    config: IslandConfig,
+    isDeviceLocked: Boolean,
+    isLandscape: Boolean,
+    expandedPositionMode: String,
+    portraitScreenWidthDp: Int,
+    imagePreviewExpanded: Boolean,
+    replyActiveForCurrent: Boolean,
+    hasNotifAndMusic: Boolean,
+    forcedPreviewState: IslandPreviewState?,
+): Int {
+    val resolvedCustom = config.customConfig.resolveEffective(portraitScreenWidthDp)
+    val effExpandedHeight = resolvedCustom.expandedHeightDp.roundToInt()
+    val onCamera = isOnCameraPortraitExpanded(isLandscape, expandedPositionMode)
+    val extraExternalTop = if (onCamera) 12 else 0
+    if (forcedPreviewState == IslandPreviewState.EXPANDED) {
+        return maxOf(effExpandedHeight, if (onCamera) 194 else 186)
+    }
+    return when (primarySlot) {
+        is IslandSlot.Call -> expandedLiveHeightDp(primarySlot.activity, isDeviceLocked) + extraExternalTop
+        is IslandSlot.Live -> expandedLiveHeightDp(primarySlot.activity, isDeviceLocked) + extraExternalTop
+        is IslandSlot.Notification -> if (isDeviceLocked) {
+            if (onCamera) 114 else 104
+        } else {
+            val base = if (onCamera) 120 else 108
+            val groupRow = if (primarySlot.state.groupCount > 1) 32 else 0
+            val expandedPic = if (primarySlot.state.picture != null && imagePreviewExpanded) 136 else 0
+            val actionsOrReply = when {
+                replyActiveForCurrent -> 52
+                primarySlot.state.actions.isNotEmpty() -> 40
+                else -> 0
+            }
+            val dots = if (hasNotifAndMusic) 16 else 0
+            (base + groupRow + expandedPic + actionsOrReply + dots)
+                .coerceAtLeast(if (onCamera) 124 else 114)
+        }
+        is IslandSlot.SystemOngoing -> expandedSystemEventHeightDp() + extraExternalTop
+        is IslandSlot.Media -> if (onCamera) 194 else 186
+        null -> if (hasIdleWidget) {
+            expandedIdleWidgetHeightDp(config) + extraExternalTop
+        } else {
+            maxOf(effExpandedHeight, if (onCamera) 128 else 116)
+        }
+    }
+}
+
 @Composable
 fun IslandPillContent(
     config: IslandConfig,
@@ -421,6 +487,7 @@ fun IslandPillContent(
     isVerticalSidePill: Boolean = false,
     anchorCornerOffsetYDp: Int = 0,
     landscapeScreenWidthDp: Int = 0,
+    portraitFullWidthDp: Int = 0,
     isUnlockAnimating: Boolean = false,
     touchPhysics: IslandTouchPhysics = IslandTouchPhysics(),
     charging: ChargingEventState? = null,
@@ -436,10 +503,14 @@ fun IslandPillContent(
     drafts: Map<String, String> = emptyMap(),
     forcedPreviewState: IslandPreviewState? = null,
     isWindowSecureApplied: Boolean = false,
+    expandedPositionMode: String = IslandPreferences.DEFAULT_EXPANDED_POSITION_MODE,
+    collapsedShiftXDp: Dp = 0.dp,
+    collapsedShiftYDp: Dp = 0.dp,
     expandedShiftXDp: Dp = 0.dp,
     expandedShiftYDp: Dp = 0.dp,
     displayRotation: Int = android.view.Surface.ROTATION_0,
     landscapePositionMode: String = IslandPreferences.DEFAULT_LANDSCAPE_POSITION_MODE,
+    onImagePreviewExpandedChanged: (Boolean) -> Unit = {},
     onCollapseAnimationSettled: () -> Unit = {},
     onToggleExpanded: () -> Unit = {},
     onCollapse: () -> Unit = {},
@@ -634,23 +705,30 @@ fun IslandPillContent(
     }
 
     var imagePreviewExpanded by remember(activeNotif?.key) { mutableStateOf(false) }
+    LaunchedEffect(imagePreviewExpanded, effectiveExpanded, activeNotif?.key) {
+        onImagePreviewExpandedChanged(effectiveExpanded && imagePreviewExpanded)
+    }
     val replyActiveForCurrent = !isDeviceLocked &&
         activeNotif != null &&
         activeReplyTarget?.notificationKey == activeNotif.key
 
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Transparent),
         contentAlignment = outerAlignment,
     ) {
         val screenWidthDp = maxWidth
-        val portraitScreenWidthDp = LocalConfiguration.current.screenWidthDp
+        val portraitScreenWidthDp = if (portraitFullWidthDp > 0) {
+            portraitFullWidthDp
+        } else {
+            LocalConfiguration.current.screenWidthDp
+        }
         val resolvedCustom = config.customConfig.resolveEffective(portraitScreenWidthDp)
 
         val effIdleWidth = resolvedCustom.idleWidthDp.dp
         val effIdleHeight = resolvedCustom.idleHeightDp.dp
         val effCompactWidth = resolvedCustom.compactWidthDp.dp
-        val effExpandedWidth = resolvedCustom.expandedWidthDp.dp
-        val effExpandedHeight = resolvedCustom.expandedHeightDp.dp
         val effVolumeWidth = resolvedCustom.volumeWidthDp.dp
 
         val configScreenWidthDp = portraitScreenWidthDp.dp
@@ -664,7 +742,7 @@ fun IslandPillContent(
                 .coerceAtMost(screenWidthDp)
                 .coerceAtLeast(minOf(220.dp, screenWidthDp))
         } else {
-            effExpandedWidth
+            portraitExpandedWidthDp(config, portraitScreenWidthDp).dp
         }
         val chargingWidth = 256.dp.coerceAtMost((screenWidthDp - 28.dp).coerceAtLeast(160.dp))
 
@@ -715,39 +793,20 @@ fun IslandPillContent(
             }
         }
 
-        val expandedHeight = if (forcedPreviewState == IslandPreviewState.EXPANDED) {
-            effExpandedHeight
-        } else {
-            when {
-                isShowingLive -> expandedLiveHeightDp(activeLive, isDeviceLocked).dp
-                isShowingNotification -> if (isDeviceLocked) {
-                    104.dp
-                } else {
-                    val base = 108.dp
-                    val groupRow = if ((activeNotif?.groupCount ?: 0) > 1) 32.dp else 0.dp
-                    val expandedPic = if (activeNotif?.picture != null && imagePreviewExpanded) 136.dp else 0.dp
-                    val actionsOrReply = when {
-                        replyActiveForCurrent -> 52.dp
-                        activeNotif?.actions?.isNotEmpty() == true -> 40.dp
-                        else -> 0.dp
-                    }
-                    val dots = if (hasNotifAndMusic) 16.dp else 0.dp
-                    (base + groupRow + expandedPic + actionsOrReply + dots).coerceAtLeast(114.dp)
-                }
-                isShowingSystemOngoing -> expandedSystemEventHeightDp().dp
-                isShowingMedia -> 186.dp
-                isShowingIdleWidget -> expandedIdleWidgetHeightDp(config).dp
-                else -> effExpandedHeight
-            }
-        }
-        val expandedCorner = when {
-            isShowingLive -> 36.dp
-            isShowingNotification -> 34.dp
-            isShowingSystemOngoing -> 34.dp
-            isShowingIdleWidget -> 34.dp
-            isShowingMedia -> 42.dp
-            else -> 28.dp
-        }
+        val expandedHeight = resolveExpandedCardHeightDp(
+            primarySlot = primarySlot,
+            hasIdleWidget = isShowingIdleWidget,
+            config = config,
+            isDeviceLocked = isDeviceLocked,
+            isLandscape = isLandscape,
+            expandedPositionMode = expandedPositionMode,
+            portraitScreenWidthDp = portraitScreenWidthDp,
+            imagePreviewExpanded = imagePreviewExpanded,
+            replyActiveForCurrent = replyActiveForCurrent,
+            hasNotifAndMusic = hasNotifAndMusic,
+            forcedPreviewState = forcedPreviewState,
+        ).dp
+        val expandedCorner = 42.dp
 
         val canCycleIdleModes = isShowingIdleWidget && IdleWidgetTracker.resolveEnabledModes(config).size > 1
         val canSwipeHoriz = orderedSlots.size >= 2 ||
@@ -923,6 +982,26 @@ fun IslandPillContent(
 
                 val customCornerDp = resolvedCustom.cornerRadiusDp.dp
                 val autoCorner = resolvedCustom.autoCornerRadius
+                val useOnCameraTopPadding = isOnCameraPortraitExpanded(isLandscape, expandedPositionMode)
+
+                val expandedContentProgress by animateFloatAsState(
+                    targetValue = if (effectiveExpanded) 1f else 0f,
+                    animationSpec = if (effectiveExpanded) {
+                        tween(durationMillis = 220, delayMillis = 55, easing = FastOutSlowInEasing)
+                    } else {
+                        tween(durationMillis = 180, easing = FastOutLinearInEasing)
+                    },
+                    label = "expandedContentCrossFade",
+                )
+                val collapsedContentProgress by animateFloatAsState(
+                    targetValue = if (effectiveExpanded) 0f else 1f,
+                    animationSpec = if (effectiveExpanded) {
+                        tween(durationMillis = 180, easing = FastOutLinearInEasing)
+                    } else {
+                        tween(durationMillis = 220, delayMillis = 55, easing = FastOutSlowInEasing)
+                    },
+                    label = "collapsedContentCrossFade",
+                )
 
                 val renderMainPill: @Composable () -> Unit = {
                     GlassPill(
@@ -934,8 +1013,11 @@ fun IslandPillContent(
                         expandedCornerRadius = if (autoCorner) effectiveExpandedCorner else customCornerDp,
                         customCornerRadiusDp = customCornerDp,
                         autoCornerRadius = autoCorner,
+                        collapsedShiftXDp = collapsedShiftXDp,
+                        collapsedShiftYDp = collapsedShiftYDp,
                         expandedShiftXDp = expandedShiftXDp,
                         expandedShiftYDp = expandedShiftYDp,
+                        applySlotOpticalGraphics = false,
                         isVerticalSidePill = isVerticalSidePill,
                         anchorEdge = effectiveAnchorEdge,
                         displayRotation = displayRotation,
@@ -996,200 +1078,256 @@ fun IslandPillContent(
                     },
                     onHorizontalSwipe = onHorizontalSwipe,
                     collapsedContent = {
-                        if (isVerticalSidePill) {
-                            VerticalBezelPillContent(
-                                target = compactTarget,
-                                isScreenOn = isScreenOn,
-                                isDeviceLocked = isDeviceLocked,
-                                staticWaveform = config.staticWaveform,
-                            )
-                        } else {
-                            AnimatedContent(
-                                targetState = compactTarget,
-                                contentKey = { it.contentKey },
-                                transitionSpec = {
-                                    val dir = if (slideDirection >= 0) 1 else -1
-                                    val enterTransition = if (targetState is CompactSlotSnapshot.Idle) {
-                                        fadeIn(tween(durationMillis = 180, easing = FastOutSlowInEasing))
-                                    } else {
-                                        fadeIn(
-                                            tween(durationMillis = 220, delayMillis = 50, easing = FastOutSlowInEasing),
-                                        ) + scaleIn(
-                                            tween(durationMillis = 220, delayMillis = 50, easing = FastOutSlowInEasing),
-                                            initialScale = 0.88f,
-                                            transformOrigin = anchorTransformOrigin,
-                                        )
-                                    }
-                                    val exitTransition = if (targetState is CompactSlotSnapshot.Idle) {
-                                        fadeOut(
-                                            tween(durationMillis = 220, easing = FastOutLinearInEasing),
-                                        ) + scaleOut(
-                                            tween(durationMillis = 220, easing = FastOutLinearInEasing),
-                                            targetScale = 0.92f,
-                                            transformOrigin = anchorTransformOrigin,
-                                        )
-                                    } else {
-                                        fadeOut(
-                                            tween(durationMillis = 220, easing = FastOutLinearInEasing),
-                                        ) + scaleOut(
-                                            tween(durationMillis = 220, easing = FastOutLinearInEasing),
-                                            targetScale = 0.92f,
-                                        )
-                                    }
-                                    if (initialState !is CompactSlotSnapshot.Idle &&
-                                        targetState !is CompactSlotSnapshot.Idle &&
-                                        initialState.contentKey != targetState.contentKey
-                                    ) {
-                                        (enterTransition + slideInHorizontally(slideOffsetSpec) { w -> -dir * (w / 3) }) togetherWith
-                                            (exitTransition + slideOutHorizontally(slideOffsetSpec) { w -> dir * (w / 3) })
-                                    } else {
-                                        enterTransition togetherWith exitTransition
-                                    }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val p = collapsedContentProgress.coerceIn(0f, 1f)
+                                    alpha = p
+                                    val s = 0.88f + 0.12f * p
+                                    scaleX = s
+                                    scaleY = s
                                 },
-                                label = "compactSlotSlide",
-                            ) { target ->
-                                when (target) {
-                                    is CompactSlotSnapshot.Charging -> ChargingPillContent(state = target.state)
-                                    CompactSlotSnapshot.Unlock -> UnlockAnimationPillContent()
-                                    is CompactSlotSnapshot.TransientSystem -> CollapsedSystemEventPill(event = target.event)
-                                    is CompactSlotSnapshot.Slot -> when (val slot = target.slot) {
-                                        is IslandSlot.Call -> CollapsedLiveActivityPill(
-                                            activity = slot.activity,
-                                            isScreenOn = isScreenOn,
-                                            isDeviceLocked = isDeviceLocked,
-                                        )
-                                        is IslandSlot.Live -> CollapsedLiveActivityPill(
-                                            activity = slot.activity,
-                                            isScreenOn = isScreenOn,
-                                            isDeviceLocked = isDeviceLocked,
-                                        )
-                                        is IslandSlot.SystemOngoing -> CollapsedSystemEventPill(
-                                            event = slot.event,
-                                        )
-                                        is IslandSlot.Notification -> NotificationCrossGlide(
-                                            notification = slot.state,
-                                        ) { notifItem, animateInitialReveal ->
-                                            CollapsedNotificationBody(
-                                                notification = notifItem,
-                                                isDeviceLocked = isDeviceLocked,
-                                                renderSensitiveText = renderSensitiveText,
-                                                animateInitialReveal = animateInitialReveal,
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isVerticalSidePill) {
+                                VerticalBezelPillContent(
+                                    target = compactTarget,
+                                    isScreenOn = isScreenOn,
+                                    isDeviceLocked = isDeviceLocked,
+                                    staticWaveform = config.staticWaveform,
+                                )
+                            } else {
+                                AnimatedContent(
+                                    targetState = compactTarget,
+                                    contentKey = { it.contentKey },
+                                    transitionSpec = {
+                                        val dir = if (slideDirection >= 0) 1 else -1
+                                        val enterTransition = if (targetState is CompactSlotSnapshot.Idle) {
+                                            fadeIn(tween(durationMillis = 180, easing = FastOutSlowInEasing))
+                                        } else {
+                                            fadeIn(
+                                                tween(durationMillis = 220, delayMillis = 55, easing = FastOutSlowInEasing),
+                                            ) + scaleIn(
+                                                tween(durationMillis = 220, delayMillis = 55, easing = FastOutSlowInEasing),
+                                                initialScale = 0.88f,
+                                                transformOrigin = anchorTransformOrigin,
                                             )
                                         }
-                                        is IslandSlot.Media -> CollapsedMediaBody(
-                                            media = slot.state,
-                                            isScreenOn = isScreenOn,
-                                            staticWaveform = config.staticWaveform,
+                                        val exitTransition = if (targetState is CompactSlotSnapshot.Idle) {
+                                            fadeOut(
+                                                tween(durationMillis = 180, easing = FastOutLinearInEasing),
+                                            ) + scaleOut(
+                                                tween(durationMillis = 180, easing = FastOutLinearInEasing),
+                                                targetScale = 0.88f,
+                                                transformOrigin = anchorTransformOrigin,
+                                            )
+                                        } else {
+                                            fadeOut(
+                                                tween(durationMillis = 180, easing = FastOutLinearInEasing),
+                                            ) + scaleOut(
+                                                tween(durationMillis = 180, easing = FastOutLinearInEasing),
+                                                targetScale = 0.88f,
+                                            )
+                                        }
+                                        if (initialState !is CompactSlotSnapshot.Idle &&
+                                            targetState !is CompactSlotSnapshot.Idle &&
+                                            initialState.contentKey != targetState.contentKey
+                                        ) {
+                                            (enterTransition + slideInHorizontally(slideOffsetSpec) { w -> -dir * (w / 3) }) togetherWith
+                                                (exitTransition + slideOutHorizontally(slideOffsetSpec) { w -> dir * (w / 3) })
+                                        } else {
+                                            enterTransition togetherWith exitTransition
+                                        }
+                                    },
+                                    label = "compactSlotSlide",
+                                ) { target ->
+                                    when (target) {
+                                        is CompactSlotSnapshot.Charging -> ChargingPillContent(state = target.state)
+                                        CompactSlotSnapshot.Unlock -> UnlockAnimationPillContent()
+                                        is CompactSlotSnapshot.TransientSystem -> CollapsedSystemEventPill(event = target.event)
+                                        is CompactSlotSnapshot.Slot -> when (val slot = target.slot) {
+                                            is IslandSlot.Call -> CollapsedLiveActivityPill(
+                                                activity = slot.activity,
+                                                isScreenOn = isScreenOn,
+                                                isDeviceLocked = isDeviceLocked,
+                                            )
+                                            is IslandSlot.Live -> CollapsedLiveActivityPill(
+                                                activity = slot.activity,
+                                                isScreenOn = isScreenOn,
+                                                isDeviceLocked = isDeviceLocked,
+                                            )
+                                            is IslandSlot.SystemOngoing -> CollapsedSystemEventPill(
+                                                event = slot.event,
+                                            )
+                                            is IslandSlot.Notification -> NotificationCrossGlide(
+                                                notification = slot.state,
+                                            ) { notifItem, animateInitialReveal ->
+                                                CollapsedNotificationBody(
+                                                    notification = notifItem,
+                                                    isDeviceLocked = isDeviceLocked,
+                                                    renderSensitiveText = renderSensitiveText,
+                                                    animateInitialReveal = animateInitialReveal,
+                                                )
+                                            }
+                                            is IslandSlot.Media -> CollapsedMediaBody(
+                                                media = slot.state,
+                                                isScreenOn = isScreenOn,
+                                                staticWaveform = config.staticWaveform,
+                                            )
+                                        }
+                                        is CompactSlotSnapshot.IdleWidget -> CollapsedIdleWidgetPill(
+                                            snapshot = target.snapshot,
+                                            mode = target.mode,
+                                            config = config,
                                         )
+                                        CompactSlotSnapshot.Idle -> Unit
                                     }
-                                    is CompactSlotSnapshot.IdleWidget -> CollapsedIdleWidgetPill(
-                                        snapshot = target.snapshot,
-                                        mode = target.mode,
-                                        config = config,
-                                    )
-                                    CompactSlotSnapshot.Idle -> Unit
                                 }
                             }
                         }
                     },
                     expandedContent = {
-                        AnimatedContent(
-                            targetState = effectiveExpandedTarget,
-                            contentKey = { it.contentKey },
-                            transitionSpec = {
-                                val dir = if (slideDirection >= 0) 1 else -1
-                                (fadeIn(tween(durationMillis = 220, delayMillis = 50, easing = FastOutSlowInEasing)) +
-                                    scaleIn(tween(durationMillis = 220, delayMillis = 50, easing = FastOutSlowInEasing), initialScale = 0.88f) +
-                                    slideInHorizontally(slideOffsetSpec) { w -> -dir * (w / 3) }) togetherWith
-                                    (fadeOut(tween(durationMillis = 220, easing = FastOutLinearInEasing)) +
-                                        scaleOut(
-                                            tween(durationMillis = 220, easing = FastOutLinearInEasing),
-                                            targetScale = 0.92f,
-                                            transformOrigin = TransformOrigin(0.5f, 0.0f),
-                                        ) +
-                                        slideOutHorizontally(slideOffsetSpec) { w -> dir * (w / 3) })
-                            },
-                            label = "expandedTabSlide",
-                        ) { target ->
-                            when (target) {
-                                is ExpandedSlotSnapshot.Slot -> when (val slot = target.slot) {
-                                    is IslandSlot.Call -> ExpandedLiveActivityCard(
-                                        activity = slot.activity,
-                                        isScreenOn = isScreenOn,
-                                        isDeviceLocked = isDeviceLocked,
-                                        onAction = onTriggerLiveAction,
-                                        onOpen = { onOpenLiveActivity(slot.activity) },
-                                        onCollapse = onCollapse,
-                                    )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    val p = expandedContentProgress.coerceIn(0f, 1f)
+                                    alpha = p
+                                    transformOrigin = anchorTransformOrigin
+                                    val s = 0.88f + 0.12f * p
+                                    scaleX = s
+                                    scaleY = s
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AnimatedContent(
+                                targetState = effectiveExpandedTarget,
+                                contentKey = { it.contentKey },
+                                transitionSpec = {
+                                    val dir = if (slideDirection >= 0) 1 else -1
+                                    (fadeIn(tween(durationMillis = 220, delayMillis = 55, easing = FastOutSlowInEasing)) +
+                                        scaleIn(tween(durationMillis = 220, delayMillis = 55, easing = FastOutSlowInEasing), initialScale = 0.88f) +
+                                        slideInHorizontally(slideOffsetSpec) { w -> -dir * (w / 3) }) togetherWith
+                                        (fadeOut(tween(durationMillis = 180, easing = FastOutLinearInEasing)) +
+                                            scaleOut(
+                                                tween(durationMillis = 180, easing = FastOutLinearInEasing),
+                                                targetScale = 0.88f,
+                                                transformOrigin = TransformOrigin(0.5f, 0.0f),
+                                            ) +
+                                            slideOutHorizontally(slideOffsetSpec) { w -> dir * (w / 3) })
+                                },
+                                label = "expandedTabSlide",
+                            ) { target ->
+                                when (target) {
+                                    is ExpandedSlotSnapshot.Slot -> when (val slot = target.slot) {
+                                        is IslandSlot.Call -> Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(top = if (useOnCameraTopPadding) 12.dp else 0.dp),
+                                        ) {
+                                            ExpandedLiveActivityCard(
+                                                activity = slot.activity,
+                                                isScreenOn = isScreenOn,
+                                                isDeviceLocked = isDeviceLocked,
+                                                onAction = onTriggerLiveAction,
+                                                onOpen = { onOpenLiveActivity(slot.activity) },
+                                                onCollapse = onCollapse,
+                                            )
+                                        }
 
-                                    is IslandSlot.Live -> ExpandedLiveActivityCard(
-                                        activity = slot.activity,
-                                        isScreenOn = isScreenOn,
-                                        isDeviceLocked = isDeviceLocked,
-                                        onAction = onTriggerLiveAction,
-                                        onOpen = { onOpenLiveActivity(slot.activity) },
-                                        onCollapse = onCollapse,
-                                    )
+                                        is IslandSlot.Live -> Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(top = if (useOnCameraTopPadding) 12.dp else 0.dp),
+                                        ) {
+                                            ExpandedLiveActivityCard(
+                                                activity = slot.activity,
+                                                isScreenOn = isScreenOn,
+                                                isDeviceLocked = isDeviceLocked,
+                                                onAction = onTriggerLiveAction,
+                                                onOpen = { onOpenLiveActivity(slot.activity) },
+                                                onCollapse = onCollapse,
+                                            )
+                                        }
 
-                                    is IslandSlot.SystemOngoing -> ExpandedSystemEventCard(
-                                        event = slot.event,
-                                        isDeviceLocked = isDeviceLocked,
-                                        onTurnTorchOff = onToggleTorchOff,
-                                        onCollapse = onCollapse,
-                                    )
+                                        is IslandSlot.SystemOngoing -> Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(top = if (useOnCameraTopPadding) 12.dp else 0.dp),
+                                        ) {
+                                            ExpandedSystemEventCard(
+                                                event = slot.event,
+                                                isDeviceLocked = isDeviceLocked,
+                                                onTurnTorchOff = onToggleTorchOff,
+                                                onCollapse = onCollapse,
+                                            )
+                                        }
 
-                                    is IslandSlot.Notification -> NotificationCrossGlide(
-                                        notification = slot.state,
-                                    ) { notifItem, animateInitialReveal ->
-                                        val itemReplyActive = !isDeviceLocked &&
-                                            activeReplyTarget?.notificationKey == notifItem.key
-                                        ExpandedNotificationBody(
-                                            notification = notifItem,
+                                        is IslandSlot.Notification -> NotificationCrossGlide(
+                                            notification = slot.state,
+                                        ) { notifItem, animateInitialReveal ->
+                                            val itemReplyActive = !isDeviceLocked &&
+                                                activeReplyTarget?.notificationKey == notifItem.key
+                                            ExpandedNotificationBody(
+                                                notification = notifItem,
+                                                isDeviceLocked = isDeviceLocked,
+                                                renderSensitiveText = renderSensitiveText,
+                                                topContentPadding = if (useOnCameraTopPadding) 24.dp else 13.dp,
+                                                lockedTopContentPadding = if (useOnCameraTopPadding) 24.dp else 14.dp,
+                                                imagePreviewExpanded = imagePreviewExpanded,
+                                                onToggleImagePreview = { imagePreviewExpanded = !imagePreviewExpanded },
+                                                replyActive = itemReplyActive,
+                                                replyDraft = if (isDeviceLocked) "" else drafts[notifItem.key].orEmpty(),
+                                                showPageDots = hasNotifAndMusic && liveActivities.isEmpty(),
+                                                animationSpeed = animSpeed,
+                                                animateInitialReveal = animateInitialReveal,
+                                                onSelectTab = onSelectTab,
+                                                onOpen = onOpenNotification,
+                                                onSelectGrouped = onSelectGroupedNotification,
+                                                onTriggerAction = { action ->
+                                                    onTriggerNotificationAction(notifItem.key, action)
+                                                },
+                                                onUpdateDraft = { text ->
+                                                    onUpdateReplyDraft(notifItem.key, text)
+                                                },
+                                                onSendReply = onSendReply,
+                                                onCancelReply = onCancelReply,
+                                            )
+                                        }
+
+                                        is IslandSlot.Media -> ExpandedMediaBody(
+                                            media = slot.state,
+                                            expanded = expanded,
+                                            isScreenOn = isScreenOn,
                                             isDeviceLocked = isDeviceLocked,
-                                            renderSensitiveText = renderSensitiveText,
-                                            imagePreviewExpanded = imagePreviewExpanded,
-                                            onToggleImagePreview = { imagePreviewExpanded = !imagePreviewExpanded },
-                                            replyActive = itemReplyActive,
-                                            replyDraft = if (isDeviceLocked) "" else drafts[notifItem.key].orEmpty(),
+                                            staticWaveform = config.staticWaveform,
+                                            topContentPadding = if (useOnCameraTopPadding) 24.dp else 16.dp,
                                             showPageDots = hasNotifAndMusic && liveActivities.isEmpty(),
-                                            animationSpeed = animSpeed,
-                                            animateInitialReveal = animateInitialReveal,
                                             onSelectTab = onSelectTab,
-                                            onOpen = onOpenNotification,
-                                            onSelectGrouped = onSelectGroupedNotification,
-                                            onTriggerAction = { action ->
-                                                onTriggerNotificationAction(notifItem.key, action)
-                                            },
-                                            onUpdateDraft = { text ->
-                                                onUpdateReplyDraft(notifItem.key, text)
-                                            },
-                                            onSendReply = onSendReply,
-                                            onCancelReply = onCancelReply,
+                                            onSeek = onSeek,
+                                            onOpenPlayer = onOpenPlayer,
+                                            onSkipPrevious = onSkipPrevious,
+                                            onTogglePlayPause = onTogglePlayPause,
+                                            onSkipNext = onSkipNext,
                                         )
                                     }
 
-                                    is IslandSlot.Media -> ExpandedMediaBody(
-                                        media = slot.state,
-                                        expanded = expanded,
-                                        isScreenOn = isScreenOn,
-                                        isDeviceLocked = isDeviceLocked,
-                                        staticWaveform = config.staticWaveform,
-                                        showPageDots = hasNotifAndMusic && liveActivities.isEmpty(),
-                                        onSelectTab = onSelectTab,
-                                        onSeek = onSeek,
-                                        onOpenPlayer = onOpenPlayer,
-                                        onSkipPrevious = onSkipPrevious,
-                                        onTogglePlayPause = onTogglePlayPause,
-                                        onSkipNext = onSkipNext,
+                                    is ExpandedSlotSnapshot.IdleWidget -> Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(top = if (useOnCameraTopPadding) 12.dp else 0.dp),
+                                    ) {
+                                        ExpandedIdleWidgetCard(
+                                            snapshot = target.snapshot,
+                                            config = config,
+                                        )
+                                    }
+
+                                    ExpandedSlotSnapshot.Idle -> ExpandedIdleBody(
+                                        topContentPadding = if (useOnCameraTopPadding) 24.dp else 0.dp,
                                     )
                                 }
-
-                                is ExpandedSlotSnapshot.IdleWidget -> ExpandedIdleWidgetCard(
-                                    snapshot = target.snapshot,
-                                    config = config,
-                                )
-
-                                ExpandedSlotSnapshot.Idle -> ExpandedIdleBody()
                             }
                         }
                     },
@@ -1547,6 +1685,8 @@ private fun ExpandedNotificationBody(
     notification: IslandNotificationState,
     isDeviceLocked: Boolean,
     renderSensitiveText: Boolean = true,
+    topContentPadding: Dp = 13.dp,
+    lockedTopContentPadding: Dp = 14.dp,
     imagePreviewExpanded: Boolean,
     onToggleImagePreview: () -> Unit,
     replyActive: Boolean,
@@ -1581,7 +1721,7 @@ private fun ExpandedNotificationBody(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(start = 18.dp, end = 18.dp, top = lockedTopContentPadding, bottom = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1634,7 +1774,7 @@ private fun ExpandedNotificationBody(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = 13.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -1991,6 +2131,7 @@ private fun ExpandedMediaBody(
     isScreenOn: Boolean,
     isDeviceLocked: Boolean,
     staticWaveform: Boolean,
+    topContentPadding: Dp = 16.dp,
     showPageDots: Boolean,
     onSelectTab: (IslandTab) -> Unit,
     onSeek: (Long) -> Unit,
@@ -2017,7 +2158,7 @@ private fun ExpandedMediaBody(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+            .padding(start = 18.dp, end = 18.dp, top = topContentPadding, bottom = 16.dp),
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -2162,11 +2303,13 @@ private fun TabDot(
 }
 
 @Composable
-private fun ExpandedIdleBody() {
+private fun ExpandedIdleBody(
+    topContentPadding: Dp = 0.dp,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp),
+            .padding(start = 24.dp, end = 24.dp, top = topContentPadding),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

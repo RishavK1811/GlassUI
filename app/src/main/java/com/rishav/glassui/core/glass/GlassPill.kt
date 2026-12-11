@@ -1,16 +1,15 @@
 package com.rishav.glassui.core.glass
 
 import android.view.Surface
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -21,21 +20,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -43,11 +43,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.rishav.glassui.feature.island.IslandAnchorEdge
+import com.rishav.glassui.feature.island.IslandMotion
 import com.rishav.glassui.feature.island.IslandPreferences
 import kotlin.math.abs
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 enum class PillMorphState {
@@ -76,7 +80,7 @@ enum class PillMorphState {
             this == EXPANDED_SYSTEM_EVENT
 }
 
-private val CollapseEasing = CubicBezierEasing(0.18f, 1.0f, 0.32f, 1.0f)
+private val CollapseEasing = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
 
 private val DefaultExpandDpSpec = spring<Dp>(
     dampingRatio = 0.74f,
@@ -85,12 +89,12 @@ private val DefaultExpandDpSpec = spring<Dp>(
 )
 
 private val DefaultCollapseDpSpec = tween<Dp>(
-    durationMillis = 540,
+    durationMillis = 620,
     easing = CollapseEasing,
 )
 
 private val DefaultCollapseFloatSpec = tween<Float>(
-    durationMillis = 540,
+    durationMillis = 620,
     easing = CollapseEasing,
 )
 
@@ -116,8 +120,11 @@ fun GlassPill(
     modifier: Modifier = Modifier,
     customCornerRadiusDp: Dp? = null,
     autoCornerRadius: Boolean = true,
+    collapsedShiftXDp: Dp = 0.dp,
+    collapsedShiftYDp: Dp = 0.dp,
     expandedShiftXDp: Dp = 0.dp,
     expandedShiftYDp: Dp = 0.dp,
+    applySlotOpticalGraphics: Boolean = true,
     isVerticalSidePill: Boolean = false,
     anchorEdge: IslandAnchorEdge = IslandAnchorEdge.TOP_CENTER,
     displayRotation: Int = Surface.ROTATION_0,
@@ -163,38 +170,8 @@ fun GlassPill(
             minOf(collapsedWidth, collapsedHeight) / 2f
         }
     }
-    val targetShiftX = if (isTargetExpanded) expandedShiftXDp else 0.dp
-    val targetShiftY = if (isTargetExpanded) expandedShiftYDp else 0.dp
-
-    var prevTargetWidth by remember { mutableStateOf(targetWidth) }
-    var prevTargetHeight by remember { mutableStateOf(targetHeight) }
-    var prevTargetCorner by remember { mutableStateOf(targetCorner) }
-    var lastWidthGrowing by remember { mutableStateOf(isTargetExpanded) }
-    var lastHeightGrowing by remember { mutableStateOf(isTargetExpanded) }
-    var lastCornerGrowing by remember { mutableStateOf(isTargetExpanded) }
-    val widthGrowing = when {
-        isTargetExpanded -> true
-        targetWidth != prevTargetWidth -> targetWidth > prevTargetWidth
-        else -> lastWidthGrowing
-    }
-    val heightGrowing = when {
-        isTargetExpanded -> true
-        targetHeight != prevTargetHeight -> targetHeight > prevTargetHeight
-        else -> lastHeightGrowing
-    }
-    val cornerGrowing = when {
-        isTargetExpanded -> true
-        targetCorner != prevTargetCorner -> targetCorner > prevTargetCorner
-        else -> lastCornerGrowing
-    }
-    SideEffect {
-        prevTargetWidth = targetWidth
-        prevTargetHeight = targetHeight
-        prevTargetCorner = targetCorner
-        lastWidthGrowing = widthGrowing
-        lastHeightGrowing = heightGrowing
-        lastCornerGrowing = cornerGrowing
-    }
+    val targetShiftX = if (isTargetExpanded) expandedShiftXDp else collapsedShiftXDp
+    val targetShiftY = if (isTargetExpanded) expandedShiftYDp else collapsedShiftYDp
 
     val widthState = remember { Animatable(targetWidth, Dp.VectorConverter) }
     val heightState = remember { Animatable(targetHeight, Dp.VectorConverter) }
@@ -203,29 +180,51 @@ fun GlassPill(
     val animatedShiftYState = remember { Animatable(targetShiftY, Dp.VectorConverter) }
 
     val onCollapseSettledState = rememberUpdatedState(onCollapseAnimationSettled)
-    LaunchedEffect(targetWidth, targetHeight, targetCorner, targetShiftX, targetShiftY) {
+    LaunchedEffect(targetWidth, targetHeight, targetCorner, targetShiftX, targetShiftY, isTargetExpanded) {
+        val widthGrowing = isTargetExpanded || targetWidth > widthState.value + 0.1.dp
+        val heightGrowing = isTargetExpanded || targetHeight > heightState.value + 0.1.dp
+        val cornerGrowing = isTargetExpanded || targetCorner > cornerState.value + 0.1.dp
+        val anyShrinking = targetWidth < widthState.value - 0.1.dp ||
+            targetHeight < heightState.value - 0.1.dp
+
         val widthSpec = if (widthGrowing) expandWidthDpSpec else collapseWidthDpSpec
         val heightSpec = if (heightGrowing) expandHeightDpSpec else collapseHeightDpSpec
         val cornerSpec = if (cornerGrowing) expandCornerDpSpec else collapseCornerDpSpec
-        val shiftSpec = if (isTargetExpanded) expandWidthDpSpec else collapseWidthDpSpec
+        val shiftSpec = if (isTargetExpanded || widthGrowing || heightGrowing) {
+            expandWidthDpSpec
+        } else {
+            collapseWidthDpSpec
+        }
 
-        launch {
-            widthState.animateTo(targetWidth, animationSpec = widthSpec)
+        coroutineScope {
+            launch {
+                if (widthState.value != targetWidth) {
+                    widthState.animateTo(targetWidth, animationSpec = widthSpec)
+                }
+            }
+            launch {
+                if (heightState.value != targetHeight) {
+                    heightState.animateTo(targetHeight, animationSpec = heightSpec)
+                }
+            }
+            launch {
+                if (cornerState.value != targetCorner) {
+                    cornerState.animateTo(targetCorner, animationSpec = cornerSpec)
+                }
+            }
+            launch {
+                if (animatedShiftXState.value != targetShiftX) {
+                    animatedShiftXState.animateTo(targetShiftX, animationSpec = shiftSpec)
+                }
+            }
+            launch {
+                if (animatedShiftYState.value != targetShiftY) {
+                    animatedShiftYState.animateTo(targetShiftY, animationSpec = shiftSpec)
+                }
+            }
         }
-        launch {
-            heightState.animateTo(targetHeight, animationSpec = heightSpec)
-        }
-        launch {
-            cornerState.animateTo(targetCorner, animationSpec = cornerSpec)
-        }
-        launch {
-            animatedShiftXState.animateTo(targetShiftX, animationSpec = shiftSpec)
-        }
-        launch {
-            animatedShiftYState.animateTo(targetShiftY, animationSpec = shiftSpec)
-        }.join()
 
-        if (!isTargetExpanded) {
+        if (!isTargetExpanded || anyShrinking) {
             onCollapseSettledState.value()
         }
     }
@@ -239,28 +238,23 @@ fun GlassPill(
         },
         label = "pillVis",
     )
-    val rimAlphaState = animateFloatAsState(
-        targetValue = if (isTargetExpanded) 0.10f else 0.04f,
-        animationSpec = if (isTargetExpanded) revealFloatSpec else collapseFloatSpec,
-        label = "pillSpecularRim",
-    )
 
-    // Authentic iOS optical staging: outgoing implodes upward smoothly over 140ms; incoming settles with 65ms stagger.
+    // Content slot lifecycle & optical cross-fade: wait 55ms then 220ms in on open; 180ms out on close.
     val collapsedOpticalState = animateFloatAsState(
         targetValue = if (isTargetExpanded) 0f else 1f,
         animationSpec = if (isTargetExpanded) {
-            tween(durationMillis = 140, easing = FastOutLinearInEasing)
+            tween(durationMillis = 180, easing = FastOutLinearInEasing)
         } else {
-            tween(durationMillis = 280, delayMillis = 65, easing = FastOutSlowInEasing)
+            tween(durationMillis = 220, delayMillis = 55, easing = FastOutSlowInEasing)
         },
         label = "pillCollapsedOptical",
     )
     val expandedOpticalState = animateFloatAsState(
         targetValue = if (isTargetExpanded) 1f else 0f,
         animationSpec = if (isTargetExpanded) {
-            tween(durationMillis = 280, delayMillis = 65, easing = FastOutSlowInEasing)
+            tween(durationMillis = 220, delayMillis = 55, easing = FastOutSlowInEasing)
         } else {
-            tween(durationMillis = 140, easing = FastOutLinearInEasing)
+            tween(durationMillis = 180, easing = FastOutLinearInEasing)
         },
         label = "pillExpandedOptical",
     )
@@ -276,37 +270,55 @@ fun GlassPill(
     if (isSettledHidden) return
 
     val showCollapsedSlot by remember(isTargetExpanded) {
-        derivedStateOf { !isTargetExpanded || collapsedOpticalState.value > 0.01f }
+        derivedStateOf { !isTargetExpanded || collapsedOpticalState.value > 0.001f }
     }
     val showExpandedSlot by remember(isTargetExpanded) {
-        derivedStateOf { isTargetExpanded || expandedOpticalState.value > 0.01f }
+        derivedStateOf { isTargetExpanded || expandedOpticalState.value > 0.001f }
     }
 
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 36.dp.toPx() }
-    val revealOffsetPx = with(density) { 10.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
         targetValue = if (isPressed) 0.94f else 1.0f,
         animationSpec = if (isPressed) {
-            spring(dampingRatio = 0.75f, stiffness = 500f)
+            IslandMotion.pressDownSpring
         } else {
-            spring(dampingRatio = 0.70f, stiffness = 260f)
+            IslandMotion.pressUpSpring
         },
         label = "pillPressScale",
     )
 
-    val currentAnimW = widthState.value
-    val currentAnimH = heightState.value
-    val maxAllowedCorner = minOf(currentAnimW, currentAnimH) / 2f
-    val clampedCorner = cornerState.value.coerceAtMost(maxAllowedCorner).coerceAtLeast(0.dp)
+    val dynamicRoundedShape = remember {
+        object : Shape {
+            override fun createOutline(
+                size: Size,
+                layoutDirection: LayoutDirection,
+                density: Density,
+            ): Outline {
+                val maxCornerDp = minOf(widthState.value.value, heightState.value.value) / 2f
+                val clampedCornerDp = cornerState.value.value.coerceIn(0f, maxCornerDp.coerceAtLeast(0f))
+                val radiusPx = with(density) { clampedCornerDp.dp.toPx() }
+                    .coerceIn(0f, minOf(size.width, size.height) / 2f)
+                return Outline.Rounded(
+                    RoundRect(
+                        left = 0f,
+                        top = 0f,
+                        right = size.width,
+                        bottom = size.height,
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    ),
+                )
+            }
+        }
+    }
 
     Box(
         modifier = modifier
             .layout { measurable, _ ->
-                val wPx = widthState.value.roundToPx().coerceAtLeast(1)
-                val hPx = heightState.value.roundToPx().coerceAtLeast(1)
+                val wPx = widthState.value.roundToPx().coerceAtLeast(0)
+                val hPx = heightState.value.roundToPx().coerceAtLeast(0)
                 val placeable = measurable.measure(Constraints.fixed(wPx, hPx))
                 layout(wPx, hPx) {
                     placeable.placeRelative(0, 0)
@@ -318,26 +330,34 @@ fun GlassPill(
                 val shiftX = animatedShiftXState.value.toPx()
                 val shiftY = animatedShiftYState.value.toPx()
                 rotationZ = 0f
-                transformOrigin = TransformOrigin(0.5f, 0.0f)
+                transformOrigin = contentTransformOrigin
                 translationX = px + shiftX
                 translationY = py + shiftY
                 scaleX = pressScale * pressScaleXProvider() + abs(px) * 0.0025f
                 scaleY = pressScale * pressScaleYProvider() + abs(py) * 0.003f
                 alpha = visibilityAlphaState.value.coerceIn(0f, 1f)
                 clip = true
-                shape = RoundedCornerShape(clampedCorner)
+                shape = dynamicRoundedShape
             }
-            .background(Color.Black)
+            .background(Color.Black, dynamicRoundedShape)
             .drawWithCache {
                 val strokePx = 0.8.dp.toPx()
+                val halfStroke = strokePx * 0.5f
                 onDrawWithContent {
                     drawContent()
-                    val rimAlpha = rimAlphaState.value.coerceIn(0f, 0.14f)
-                    if (rimAlpha > 0.005f) {
-                        val r = clampedCorner.toPx()
+                    if (size.width >= 1f && size.height >= 1f) {
+                        val maxCornerDp = minOf(widthState.value.value, heightState.value.value) / 2f
+                        val clampedCornerDp = cornerState.value.value.coerceIn(0f, maxCornerDp.coerceAtLeast(0f))
+                        val r = clampedCornerDp.dp.toPx().coerceIn(0f, minOf(size.width, size.height) / 2f)
+                        val insetR = (r - halfStroke).coerceAtLeast(0f)
                         drawRoundRect(
-                            color = Color.White.copy(alpha = rimAlpha),
-                            cornerRadius = CornerRadius(r, r),
+                            color = Color.White.copy(alpha = 0.14f),
+                            topLeft = Offset(halfStroke, halfStroke),
+                            size = Size(
+                                width = (size.width - strokePx).coerceAtLeast(0f),
+                                height = (size.height - strokePx).coerceAtLeast(0f),
+                            ),
+                            cornerRadius = CornerRadius(insetR, insetR),
                             style = Stroke(width = strokePx),
                         )
                     }
@@ -405,14 +425,19 @@ fun GlassPill(
                 modifier = Modifier
                     .requiredWidth(collapsedWidth)
                     .requiredSize(width = collapsedWidth, height = collapsedHeight)
-                    .graphicsLayer {
-                        val p = collapsedOpticalState.value.coerceIn(0f, 1f)
-                        alpha = p
-                        val s = 0.86f + 0.14f * p
-                        scaleX = s
-                        scaleY = s
-                        translationY = -(1f - p) * (revealOffsetPx * 0.35f)
-                    },
+                    .then(
+                        if (applySlotOpticalGraphics) {
+                            Modifier.graphicsLayer {
+                                val p = collapsedOpticalState.value.coerceIn(0f, 1f)
+                                alpha = p
+                                val s = 0.88f + 0.12f * p
+                                scaleX = s
+                                scaleY = s
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 content = collapsedContent,
             )
         }
@@ -422,15 +447,20 @@ fun GlassPill(
                 modifier = Modifier
                     .requiredWidth(expandedWidth)
                     .requiredSize(width = expandedWidth, height = expandedHeight)
-                    .graphicsLayer {
-                        val p = expandedOpticalState.value.coerceIn(0f, 1f)
-                        alpha = p
-                        transformOrigin = contentTransformOrigin
-                        val s = 0.86f + 0.14f * p
-                        scaleX = s
-                        scaleY = s
-                        translationY = if (isTargetExpanded) (1f - p) * revealOffsetPx else 0f
-                    },
+                    .then(
+                        if (applySlotOpticalGraphics) {
+                            Modifier.graphicsLayer {
+                                val p = expandedOpticalState.value.coerceIn(0f, 1f)
+                                alpha = p
+                                transformOrigin = contentTransformOrigin
+                                val s = 0.88f + 0.12f * p
+                                scaleX = s
+                                scaleY = s
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
                 content = expandedContent,
             )
         }

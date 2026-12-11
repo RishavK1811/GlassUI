@@ -22,7 +22,8 @@ data class IslandTouchPhysics(
  */
 object IslandMotion {
     const val EXPAND_DAMPING = 0.74f
-    const val EXPAND_STIFFNESS = 180f
+    const val EXPAND_STIFFNESS = 170f
+    const val COLLAPSE_DURATION_MS = 620
 
     val collapseEasing = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
 
@@ -51,7 +52,7 @@ object IslandMotion {
     )
 
     val collapseDpSpec: FiniteAnimationSpec<Dp> = tween(
-        durationMillis = 680,
+        durationMillis = COLLAPSE_DURATION_MS,
         easing = collapseEasing,
     )
 
@@ -110,19 +111,19 @@ object IslandMotion {
 
     fun collapseWidthDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): FiniteAnimationSpec<Dp> =
         tween(
-            durationMillis = 680,
+            durationMillis = COLLAPSE_DURATION_MS,
             easing = collapseEasing,
         )
 
     fun collapseHeightDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): FiniteAnimationSpec<Dp> =
         tween(
-            durationMillis = 680,
+            durationMillis = COLLAPSE_DURATION_MS,
             easing = collapseEasing,
         )
 
     fun collapseCornerDpSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): FiniteAnimationSpec<Dp> =
         tween(
-            durationMillis = 680,
+            durationMillis = COLLAPSE_DURATION_MS,
             easing = collapseEasing,
         )
 
@@ -146,7 +147,7 @@ object IslandMotion {
 
     fun collapseFloatSpring(animationSpeed: String = IslandConfig.DEFAULT_ANIMATION_SPEED): FiniteAnimationSpec<Float> =
         tween(
-            durationMillis = 680,
+            durationMillis = COLLAPSE_DURATION_MS,
             easing = collapseEasing,
         )
 

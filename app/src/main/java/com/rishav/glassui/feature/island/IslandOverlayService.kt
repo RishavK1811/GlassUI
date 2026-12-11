@@ -29,6 +29,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface as MaterialSurface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
@@ -116,6 +117,9 @@ class IslandOverlayService : AccessibilityService() {
     private val windowGeometryState = MutableStateFlow(WindowGeometrySpec())
     private val isSettlingToVerticalState = MutableStateFlow(false)
     private val isWindowSecureAppliedState = MutableStateFlow(false)
+    private val imagePreviewExpandedState = MutableStateFlow(false)
+    private var isCollapsing = false
+    private var collapseFallbackJob: Job? = null
     private var verticalSettleJob: Job? = null
     private var lastLandscapeHorizontalCard = false
     private var mediaTracker: MediaSessionTracker? = null
@@ -430,6 +434,9 @@ class IslandOverlayService : AccessibilityService() {
             setExpanded(false, syncNow = false)
         }
         if (orientationChanged || anchorChanged) {
+            collapseFallbackJob?.cancel()
+            collapseFallbackJob = null
+            isCollapsing = false
             syncOverlayFromCurrentState(forceLayoutUpdate = true)
         }
     }
@@ -558,6 +565,8 @@ class IslandOverlayService : AccessibilityService() {
         expandedOffsetXDp: Float = IslandPreferences.DEFAULT_EXPANDED_OFFSET_X_DP,
         expandedOffsetYDp: Float = IslandPreferences.DEFAULT_EXPANDED_OFFSET_Y_DP,
         previewExpandedOverride: Boolean = false,
+        imagePreviewExpanded: Boolean = false,
+        replyActive: Boolean = false,
     ): WindowGeometrySpec {
         val allowLockDisplay = !isLocked || !config.hideCompletelyOnLockScreen
         val effectiveExpanded = expanded || previewExpandedOverride
@@ -664,6 +673,8 @@ class IslandOverlayService : AccessibilityService() {
         val wm = windowManager ?: getSystemService(WindowManager::class.java)
         val metrics = wm?.currentWindowMetrics
         val cutout = metrics?.windowInsets?.displayCutout
+            ?: visualView?.rootWindowInsets?.displayCutout
+            ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.cutout
         val cutoutTopRect = cutout?.boundingRectTop?.takeIf { !it.isEmpty }
             ?: cutout?.boundingRects?.firstOrNull { !it.isEmpty && it.centerY() < screenH / 2 }
 
@@ -674,74 +685,169 @@ class IslandOverlayService : AccessibilityService() {
         val forcedPreview = IslandPreferences.getInstance(applicationContext).forcedPreviewState.value
         val isExpandedNow = effectiveExpanded || forcedPreview == IslandPreviewState.EXPANDED
 
-        val topBreathingPx = dpToPx(4)
-        val targetPillTopPx = if (cutoutTopRect != null && !cutoutTopRect.isEmpty) {
-            (cutoutTopRect.top - dpToPx(5)).coerceAtLeast(dpToPx(2))
+        val chargingWidthDp = 256f.coerceAtMost((screenWidthDp.toFloat() - 28f).coerceAtLeast(160f))
+        val actualCollapsedWidthDp: Float
+        val actualCollapsedHeightDp: Float
+        if (isVerticalSidePill) {
+            actualCollapsedWidthDp = pillWidthDp.toFloat()
+            actualCollapsedHeightDp = pillHeightDp.toFloat()
         } else {
-            dpToPx(11)
+            actualCollapsedWidthDp = when {
+                showCharging -> chargingWidthDp
+                showUnlock -> UNLOCK_PILL_WIDTH_DP.toFloat()
+                showTransient || forcedPreview == IslandPreviewState.VOLUME -> {
+                    if (forcedPreview == IslandPreviewState.VOLUME || transientSystem is SystemEventState.VolumeEvent) {
+                        resolvedCustom.volumeWidthDp
+                    } else {
+                        resolvedCustom.compactWidthDp
+                    }
+                }
+                forcedPreview == IslandPreviewState.COMPACT -> compactNotificationWidthDp(
+                    isOtp = false,
+                    groupCount = 1,
+                    isDeviceLocked = false,
+                    config = config,
+                    portraitScreenWidthDp = screenWidthDp,
+                ).toFloat()
+                primarySlot != null -> {
+                    val baseW = horizontalCollapsedWidthDp(
+                        slot = primarySlot,
+                        config = config,
+                        isDeviceLocked = isLocked,
+                        isLandscape = anchor.isLandscape,
+                        maxLandscapeWidthDp = maxLandscapeCardDp,
+                        portraitScreenWidthDp = screenWidthDp,
+                    )
+                    if (showSplit) (baseW + SPLIT_BUBBLE_GAP_DP + SPLIT_BUBBLE_SIZE_DP).toFloat() else baseW.toFloat()
+                }
+                hasTouchIdleWidget -> {
+                    val base = if (anchor.isLandscape) {
+                        minOf(resolvedCustom.idleWidthDp, maxLandscapeCardDp.toFloat())
+                    } else {
+                        resolvedCustom.idleWidthDp
+                    }
+                    if (showSplit) base + SPLIT_BUBBLE_GAP_DP + SPLIT_BUBBLE_SIZE_DP else base
+                }
+                else -> if (anchor.isLandscape) {
+                    minOf(resolvedCustom.idleWidthDp, maxLandscapeCardDp.toFloat())
+                } else {
+                    resolvedCustom.idleWidthDp
+                }
+            }
+            actualCollapsedHeightDp = when {
+                showCharging -> maxOf(resolvedCustom.idleHeightDp, 34f)
+                showUnlock -> UNLOCK_PILL_HEIGHT_DP.toFloat()
+                showTransient || forcedPreview == IslandPreviewState.VOLUME -> maxOf(resolvedCustom.idleHeightDp, 30f)
+                forcedPreview == IslandPreviewState.COMPACT -> maxOf(resolvedCustom.idleHeightDp, 34f)
+                primarySlot != null -> horizontalCollapsedHeightDp(
+                    slot = primarySlot,
+                    config = config,
+                    isLandscape = anchor.isLandscape,
+                    portraitScreenWidthDp = screenWidthDp,
+                ).toFloat()
+                hasTouchIdleWidget -> if (anchor.isLandscape) 36f else resolvedCustom.idleHeightDp
+                else -> if (anchor.isLandscape) LANDSCAPE_IDLE_HEIGHT_DP.toFloat() else resolvedCustom.idleHeightDp
+            }
         }
 
+        val hasNotifAndMusic = notification != null && media != null
+        val expandedCardWidthDp = if (anchor.isLandscape) {
+            LANDSCAPE_MAX_CARD_WIDTH_DP.toFloat()
+        } else {
+            portraitExpandedWidthDp(config, screenWidthDp).toFloat()
+        }
+        val expandedCardHeightDp = resolveExpandedCardHeightDp(
+            primarySlot = primarySlot,
+            hasIdleWidget = visibleIdleWidget != null,
+            config = config,
+            isDeviceLocked = isLocked,
+            isLandscape = anchor.isLandscape,
+            expandedPositionMode = expandedPositionMode,
+            portraitScreenWidthDp = screenWidthDp,
+            imagePreviewExpanded = imagePreviewExpanded,
+            replyActiveForCurrent = replyActive,
+            hasNotifAndMusic = hasNotifAndMusic,
+            forcedPreviewState = forcedPreview,
+        ).toFloat()
+
+        val pillHeightPx = dpToPx(actualCollapsedHeightDp.roundToInt())
+        val compactTopPx = if (cutoutTopRect != null && !cutoutTopRect.isEmpty) {
+            ((cutoutTopRect.centerY() - pillHeightPx / 2) + userOffsetYPx).coerceAtLeast(0)
+        } else {
+            (dpToPx(11) + userOffsetYPx).coerceAtLeast(0)
+        }
+        val onCameraTopPx = if (cutoutTopRect != null && !cutoutTopRect.isEmpty) {
+            ((cutoutTopRect.top - dpToPx(5)).coerceAtLeast(dpToPx(4)) + userOffsetYPx).coerceAtLeast(dpToPx(4))
+        } else {
+            (dpToPx(11) + userOffsetYPx).coerceAtLeast(dpToPx(4))
+        }
+        val belowCameraTopPx = if (cutoutTopRect != null && !cutoutTopRect.isEmpty) {
+            (cutoutTopRect.bottom + dpToPx(8) + userOffsetYPx).coerceAtLeast(dpToPx(4))
+        } else {
+            (dpToPx(36) + userOffsetYPx).coerceAtLeast(dpToPx(4))
+        }
+        val targetExpandedTopPx = when (expandedPositionMode) {
+            IslandPreferences.EXPANDED_POSITION_MODE_BELOW_CAMERA -> belowCameraTopPx
+            IslandPreferences.EXPANDED_POSITION_MODE_CUSTOM -> {
+                (onCameraTopPx + dpToPx(expandedOffsetYDp.coerceIn(-20f, 120f).roundToInt()))
+                    .coerceAtLeast(dpToPx(4))
+            }
+            else -> onCameraTopPx
+        }
+
+        val topBreathingPx = dpToPx(8)
+        val minPossibleTopPx = when (expandedPositionMode) {
+            IslandPreferences.EXPANDED_POSITION_MODE_CUSTOM -> (dpToPx(4) + userOffsetYPx).coerceAtLeast(0)
+            else -> minOf(
+                compactTopPx,
+                if (cutoutTopRect != null && !cutoutTopRect.isEmpty) {
+                    ((cutoutTopRect.centerY() - dpToPx(22)) + userOffsetYPx).coerceAtLeast(0)
+                } else {
+                    (dpToPx(11) + userOffsetYPx).coerceAtLeast(0)
+                },
+                onCameraTopPx,
+            )
+        }
         val effOffsetY = if (anchor.isLandscape) {
             0
         } else {
-            targetPillTopPx - topBreathingPx + userOffsetYPx
+            (minPossibleTopPx - topBreathingPx).coerceAtLeast(0)
         }
 
-        val (expShiftX, expShiftY) = if (isExpandedNow) {
-            when (expandedPositionMode) {
-                IslandPreferences.EXPANDED_POSITION_MODE_BELOW_CAMERA -> {
-                    val cutoutBottomDp = (anchor.cutoutHeightPx / density).coerceAtLeast(0f)
-                    val calculatedShiftY = if (cutoutBottomDp > 0f) {
-                        maxOf(0f, cutoutBottomDp + 8f - config.offsetY)
-                    } else {
-                        28f
-                    }
-                    0f to calculatedShiftY
-                }
-                IslandPreferences.EXPANDED_POSITION_MODE_CUSTOM -> {
-                    expandedOffsetXDp.coerceIn(-60f, 60f) to expandedOffsetYDp.coerceIn(-20f, 120f)
-                }
-                else -> 0f to 0f
-            }
+        val collapsedShiftYDp = if (anchor.isLandscape) {
+            0f
         } else {
-            0f to 0f
+            ((compactTopPx - effOffsetY) / density).coerceAtLeast(0f)
+        }
+        val expShiftX = if (!anchor.isLandscape && expandedPositionMode == IslandPreferences.EXPANDED_POSITION_MODE_CUSTOM) {
+            expandedOffsetXDp.coerceIn(-60f, 60f)
+        } else {
+            0f
+        }
+        val expShiftY = if (anchor.isLandscape) {
+            0f
+        } else {
+            ((targetExpandedTopPx - effOffsetY) / density).coerceAtLeast(0f)
         }
 
         val activeVisualWDp: Float
         val activeVisualHDp: Float
         when {
-            isExpandedNow -> {
-                activeVisualWDp = resolvedCustom.expandedWidthDp + 16f + abs(expShiftX) * 2f
-                activeVisualHDp = resolvedCustom.expandedHeightDp + 16f + maxOf(0f, expShiftY)
+            anchor.isLandscape && isExpandedNow -> {
+                activeVisualWDp = maxOf(expandedCardWidthDp, resolvedCustom.expandedWidthDp) + 16f
+                activeVisualHDp = maxOf(expandedCardHeightDp, resolvedCustom.expandedHeightDp) + 16f
             }
-            showCharging -> {
-                activeVisualWDp = 225f + 16f
-                activeVisualHDp = maxOf(resolvedCustom.idleHeightDp, 36f) + 8f
+            !anchor.isLandscape && isExpandedNow -> {
+                activeVisualWDp = expandedCardWidthDp + 16f + abs(expShiftX) * 2f
+                activeVisualHDp = expShiftY + maxOf(expandedCardHeightDp, resolvedCustom.expandedHeightDp) + 12f
             }
-            showUnlock -> {
-                val unlockW = maxOf(UNLOCK_PILL_WIDTH_DP.toFloat(), 148f)
-                val unlockH = maxOf(UNLOCK_PILL_HEIGHT_DP.toFloat(), 38f)
-                activeVisualWDp = unlockW + 16f
-                activeVisualHDp = unlockH + 8f
-            }
-            showTransient || forcedPreview == IslandPreviewState.VOLUME -> {
-                val tw = if (forcedPreview == IslandPreviewState.VOLUME || transientSystem is SystemEventState.VolumeEvent) {
-                    resolvedCustom.volumeWidthDp
-                } else if (transientSystem != null) {
-                    compactSystemEventWidthDp(transientSystem).toFloat()
-                } else {
-                    resolvedCustom.compactWidthDp
-                }
-                activeVisualWDp = maxOf(tw, resolvedCustom.compactWidthDp) + 16f
-                activeVisualHDp = maxOf(resolvedCustom.idleHeightDp, 34f) + 8f
-            }
-            primarySlot != null || forcedPreview == IslandPreviewState.COMPACT -> {
-                activeVisualWDp = maxOf(pillWidthDp.toFloat(), resolvedCustom.compactWidthDp) + 16f
-                activeVisualHDp = maxOf(pillHeightDp.toFloat(), 34f) + 8f
+            isVerticalSidePill -> {
+                activeVisualWDp = maxOf(actualCollapsedWidthDp, resolvedCustom.compactWidthDp) + 16f
+                activeVisualHDp = actualCollapsedHeightDp + 12f
             }
             else -> {
-                activeVisualWDp = pillWidthDp.toFloat() + 16f
-                activeVisualHDp = pillHeightDp.toFloat() + 8f
+                activeVisualWDp = actualCollapsedWidthDp + 16f
+                activeVisualHDp = (if (anchor.isLandscape) 0f else collapsedShiftYDp) + maxOf(actualCollapsedHeightDp, 34f) + 12f
             }
         }
         val tightVisualW = toEvenPx(dpToPx(activeVisualWDp.roundToInt()).coerceAtMost(screenW))
@@ -749,8 +855,8 @@ class IslandOverlayService : AccessibilityService() {
 
         return when {
             !anchor.isLandscape -> {
-                val touchW = if (touchHidden) 1 else toEvenPx(dpToPx(pillWidthDp))
-                val touchH = if (touchHidden) 1 else toEvenPx(dpToPx(pillHeightDp))
+                val touchW = if (touchHidden) 1 else toEvenPx(dpToPx(actualCollapsedWidthDp.roundToInt()))
+                val touchH = if (touchHidden) 1 else toEvenPx(pillHeightPx)
                 WindowGeometrySpec(
                     gravity = gravity,
                     visualX = effOffsetX,
@@ -759,7 +865,7 @@ class IslandOverlayService : AccessibilityService() {
                     visualHeight = tightVisualH,
                     visualCornerOffsetYDp = 0,
                     touchX = if (touchHidden) 0 else effOffsetX,
-                    touchY = if (touchHidden) 0 else effOffsetY,
+                    touchY = if (touchHidden) 0 else compactTopPx,
                     touchWidth = touchW,
                     touchHeight = touchH,
                     touchFlags = touchFlags,
@@ -769,6 +875,10 @@ class IslandOverlayService : AccessibilityService() {
                     isVerticalSidePill = false,
                     isPresentingHorizontalCard = isPresentingHorizontalCard,
                     landscapeScreenWidthDp = 0,
+                    portraitScreenWidthDp = screenWidthDp,
+                    expandedPositionMode = expandedPositionMode,
+                    collapsedShiftXDp = 0f,
+                    collapsedShiftYDp = collapsedShiftYDp,
                     expandedShiftXDp = expShiftX,
                     expandedShiftYDp = expShiftY,
                 )
@@ -797,19 +907,23 @@ class IslandOverlayService : AccessibilityService() {
                     isVerticalSidePill = true,
                     isPresentingHorizontalCard = false,
                     landscapeScreenWidthDp = screenWidthDp,
-                    expandedShiftXDp = expShiftX,
-                    expandedShiftYDp = expShiftY,
+                    portraitScreenWidthDp = 0,
+                    expandedPositionMode = expandedPositionMode,
+                    collapsedShiftXDp = 0f,
+                    collapsedShiftYDp = 0f,
+                    expandedShiftXDp = 0f,
+                    expandedShiftYDp = 0f,
                 )
             }
 
             else -> {
                 val topMarginPx = dpToPx(LANDSCAPE_TOP_OFFSET_DP)
-                val activeLandWDp = if (expanded) LANDSCAPE_MAX_CARD_WIDTH_DP.toFloat() + 8f else pillWidthDp.toFloat() + 8f
-                val activeLandHDp = if (expanded) 180f else maxOf(pillHeightDp.toFloat(), 36f) + 8f
+                val activeLandWDp = if (isExpandedNow) LANDSCAPE_MAX_CARD_WIDTH_DP.toFloat() + 16f else actualCollapsedWidthDp + 16f
+                val activeLandHDp = if (isExpandedNow) maxOf(expandedCardHeightDp + 16f, 194f) else maxOf(actualCollapsedHeightDp, 36f) + 12f
                 val tightLandW = dpToPx(activeLandWDp.roundToInt()).coerceAtMost(screenW)
                 val tightLandH = dpToPx(activeLandHDp.roundToInt()).coerceAtMost(screenH)
-                val touchW = if (touchHidden) 1 else dpToPx(pillWidthDp).coerceAtMost(screenW)
-                val touchH = if (touchHidden) 1 else dpToPx(pillHeightDp)
+                val touchW = if (touchHidden) 1 else dpToPx(actualCollapsedWidthDp.roundToInt()).coerceAtMost(screenW)
+                val touchH = if (touchHidden) 1 else pillHeightPx
 
                 WindowGeometrySpec(
                     gravity = gravity,
@@ -829,6 +943,12 @@ class IslandOverlayService : AccessibilityService() {
                     isVerticalSidePill = false,
                     isPresentingHorizontalCard = isPresentingHorizontalCard,
                     landscapeScreenWidthDp = screenWidthDp,
+                    portraitScreenWidthDp = 0,
+                    expandedPositionMode = expandedPositionMode,
+                    collapsedShiftXDp = 0f,
+                    collapsedShiftYDp = 0f,
+                    expandedShiftXDp = 0f,
+                    expandedShiftYDp = 0f,
                 )
             }
         }
@@ -882,6 +1002,7 @@ class IslandOverlayService : AccessibilityService() {
                         isScreenOnState.value = false
                         isDeviceLocked.value = true
                         expandedState.value = false
+                        imagePreviewExpandedState.value = false
                         touchPhysics.value = IslandTouchPhysics()
                         swappedPrimarySlotIdState.value = null
                         mediaTracker?.setExpanded(false)
@@ -1077,6 +1198,9 @@ class IslandOverlayService : AccessibilityService() {
     private fun sleepNow(forceLayoutUpdate: Boolean = false) {
         sleepJob?.cancel()
         sleepJob = null
+        collapseFallbackJob?.cancel()
+        collapseFallbackJob = null
+        isCollapsing = false
         isOverlayAwake = false
         val hiddenGeo = windowGeometryState.value.copy(
             touchX = 0,
@@ -1199,7 +1323,9 @@ class IslandOverlayService : AccessibilityService() {
             initialGeometry.visualWidth,
             initialGeometry.visualHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            initialVisualFlags,
+            initialVisualFlags or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = initialGeometry.gravity
@@ -1207,16 +1333,19 @@ class IslandOverlayService : AccessibilityService() {
             y = initialGeometry.visualY
             windowAnimations = 0
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 val maxRefreshRate = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.supportedModes?.maxByOrNull { it.refreshRate }?.refreshRate ?: 0f
                 if (maxRefreshRate > 0f) {
                     preferredRefreshRate = maxRefreshRate
                 }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
 
         val composeVisualView = ComposeView(this).apply {
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
@@ -1234,6 +1363,11 @@ class IslandOverlayService : AccessibilityService() {
             }
             setContent {
                 MaterialTheme(colorScheme = darkColorScheme()) {
+                    MaterialSurface(
+                        color = androidx.compose.ui.graphics.Color.Transparent,
+                        contentColor = androidx.compose.ui.graphics.Color.White,
+                        shadowElevation = 0.dp,
+                    ) {
                     val config by preferences.config.collectAsStateWithLifecycle()
                     val forcedPreviewState by preferences.forcedPreviewState.collectAsStateWithLifecycle()
                     val activeMedia by media.mediaState.collectAsStateWithLifecycle()
@@ -1280,6 +1414,7 @@ class IslandOverlayService : AccessibilityService() {
                         isVerticalSidePill = currentGeometry.isVerticalSidePill,
                         anchorCornerOffsetYDp = currentGeometry.visualCornerOffsetYDp,
                         landscapeScreenWidthDp = currentGeometry.landscapeScreenWidthDp,
+                        portraitFullWidthDp = currentGeometry.portraitScreenWidthDp,
                         displayRotation = displayRotation,
                         landscapePositionMode = landscapePositionMode,
                         isUnlockAnimating = isUnlockAnimating && !deviceLocked,
@@ -1297,8 +1432,12 @@ class IslandOverlayService : AccessibilityService() {
                         drafts = if (deviceLocked || landscapeBlocked) emptyMap() else drafts,
                         forcedPreviewState = forcedPreviewState,
                         isWindowSecureApplied = isWindowSecureApplied,
+                        expandedPositionMode = currentGeometry.expandedPositionMode,
+                        collapsedShiftXDp = currentGeometry.collapsedShiftXDp.dp,
+                        collapsedShiftYDp = currentGeometry.collapsedShiftYDp.dp,
                         expandedShiftXDp = currentGeometry.expandedShiftXDp.dp,
                         expandedShiftYDp = currentGeometry.expandedShiftYDp.dp,
+                        onImagePreviewExpandedChanged = { imagePreviewExpandedState.value = it },
                         onCollapseAnimationSettled = ::handleCollapseAnimationSettled,
                         onToggleExpanded = {
                             if (!isOverlayInteractive()) return@IslandPillContent
@@ -1382,6 +1521,7 @@ class IslandOverlayService : AccessibilityService() {
                             syncOverlayFromCurrentState()
                         },
                     )
+                    }
                 }
             }
         }
@@ -1390,15 +1530,22 @@ class IslandOverlayService : AccessibilityService() {
             initialGeometry.touchWidth,
             initialGeometry.touchHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            initialGeometry.touchFlags,
+            initialGeometry.touchFlags or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = initialGeometry.gravity
             x = initialGeometry.touchX
             y = initialGeometry.touchY
             windowAnimations = 0
-            layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
 
         val dragThresholdPx = dpToPx(SWIPE_THRESHOLD_DP).toFloat()
@@ -1580,8 +1727,9 @@ class IslandOverlayService : AccessibilityService() {
                 preferences.expandedOffsetXDp,
                 preferences.expandedOffsetYDp,
                 preferences.previewExpandedOverride,
-            ) { mode, x, y, preview ->
-                ExpandedPosState(mode, x, y, preview)
+                imagePreviewExpandedState,
+            ) { mode, x, y, preview, imgPreview ->
+                ExpandedPosState(mode, x, y, preview, imgPreview)
             }
             val uiFlow = combine(
                 preferences.config,
@@ -1600,6 +1748,7 @@ class IslandOverlayService : AccessibilityService() {
                     expandedOffsetXDp = expPos.x,
                     expandedOffsetYDp = expPos.y,
                     previewExpandedOverride = expPos.previewExpandedOverride,
+                    imagePreviewExpanded = expPos.imagePreviewExpanded,
                 )
             }
             val notifLiveFlow = combine(
@@ -1660,6 +1809,7 @@ class IslandOverlayService : AccessibilityService() {
                     expandedOffsetXDp = ui.expandedOffsetXDp,
                     expandedOffsetYDp = ui.expandedOffsetYDp,
                     previewExpandedOverride = ui.previewExpandedOverride,
+                    imagePreviewExpanded = ui.imagePreviewExpanded,
                 )
             }.collect { snapshot ->
                 applyOverlaySnapshot(snapshot)
@@ -1733,6 +1883,7 @@ class IslandOverlayService : AccessibilityService() {
                 expandedOffsetXDp = expX,
                 expandedOffsetYDp = expY,
                 previewExpandedOverride = expPreview,
+                imagePreviewExpanded = imagePreviewExpandedState.value,
             ),
             forceLayoutUpdate = forceLayoutUpdate,
         )
@@ -1853,6 +2004,12 @@ class IslandOverlayService : AccessibilityService() {
             idleWidget = snapshot.idleWidget,
             swappedPrimaryId = swappedPrimarySlotIdState.value,
             settlingToVertical = snapshot.settlingToVertical,
+            expandedPositionMode = snapshot.expandedPositionMode,
+            expandedOffsetXDp = snapshot.expandedOffsetXDp,
+            expandedOffsetYDp = snapshot.expandedOffsetYDp,
+            previewExpandedOverride = snapshot.previewExpandedOverride,
+            imagePreviewExpanded = snapshot.imagePreviewExpanded,
+            replyActive = snapshot.inlineReplyActive,
         )
         val nowHorizontalInFollowMode = snapshot.isLandscape &&
             snapshot.config.landscapeBehavior == IslandConfig.LANDSCAPE_FOLLOW_CAMERA &&
@@ -1899,6 +2056,8 @@ class IslandOverlayService : AccessibilityService() {
             expandedOffsetXDp = snapshot.expandedOffsetXDp,
             expandedOffsetYDp = snapshot.expandedOffsetYDp,
             previewExpandedOverride = snapshot.previewExpandedOverride,
+            imagePreviewExpanded = snapshot.imagePreviewExpanded,
+            replyActive = snapshot.inlineReplyActive,
         )
         val geometryChanged = windowGeometryState.value != geometry
         if (geometryChanged) {
@@ -1957,41 +2116,94 @@ class IslandOverlayService : AccessibilityService() {
             }
 
             val requiresSecure = (wakeFlags and WindowManager.LayoutParams.FLAG_SECURE) != 0
-            val currentWinW = cachedVisualWindow?.width ?: 0
-            val currentWinH = cachedVisualWindow?.height ?: 0
-            val isGrowing = geometry.visualWidth > currentWinW || geometry.visualHeight > currentWinH
+            val currentVisual = cachedVisualWindow
+            val currentWinW = currentVisual?.width ?: 0
+            val currentWinH = currentVisual?.height ?: 0
+            val isShrinking = currentVisual != null &&
+                (geometry.visualWidth < currentWinW || geometry.visualHeight < currentWinH)
+            val isAnchorOrGravityChanged = currentVisual != null &&
+                (currentVisual.gravity != geometry.gravity ||
+                    (!isShrinking && (currentVisual.x != geometry.visualX || currentVisual.y != geometry.visualY)))
+
+            if (wakingFromSleep || isAnchorOrGravityChanged) {
+                collapseFallbackJob?.cancel()
+                collapseFallbackJob = null
+                isCollapsing = false
+            } else if (!isShrinking && isCollapsing) {
+                collapseFallbackJob?.cancel()
+                collapseFallbackJob = null
+                isCollapsing = false
+            } else if (isShrinking) {
+                val shouldArmTimer = !isCollapsing || geometryChanged
+                isCollapsing = true
+                if (shouldArmTimer) {
+                    collapseFallbackJob?.cancel()
+                    collapseFallbackJob = serviceScope.launch {
+                        delay(COLLAPSE_FALLBACK_TIMEOUT_MS)
+                        if (isCollapsing) {
+                            handleCollapseAnimationSettled()
+                        }
+                    }
+                }
+            }
+
+            val lockedGeometry = if (isCollapsing && currentVisual != null) {
+                geometry.copy(
+                    gravity = currentVisual.gravity,
+                    visualX = currentVisual.x,
+                    visualY = currentVisual.y,
+                    visualWidth = currentVisual.width,
+                    visualHeight = currentVisual.height,
+                )
+            } else {
+                geometry
+            }
+            val effectiveVisualFlags = if (isCollapsing && !requiresSecure && isWindowSecureAppliedState.value) {
+                wakeFlags or WindowManager.LayoutParams.FLAG_SECURE
+            } else {
+                wakeFlags
+            }
 
             if (requiresSecure && !isWindowSecureAppliedState.value) {
                 updateVisualLayoutIfChanged(
                     visibility = View.VISIBLE,
-                    flags = wakeFlags,
-                    geometry = geometry,
+                    flags = effectiveVisualFlags,
+                    geometry = lockedGeometry,
                     forceLayoutUpdate = true,
                 )
                 isWindowSecureAppliedState.value = true
             } else if (!requiresSecure && isWindowSecureAppliedState.value) {
                 isWindowSecureAppliedState.value = false
-                if (isGrowing) {
+                if (!isCollapsing) {
                     updateVisualLayoutIfChanged(
                         visibility = View.VISIBLE,
-                        flags = wakeFlags,
-                        geometry = geometry,
+                        flags = effectiveVisualFlags,
+                        geometry = lockedGeometry,
+                        forceLayoutUpdate = true,
+                    )
+                } else if (currentVisual != null && effectiveVisualFlags != currentVisual.flags) {
+                    updateVisualLayoutIfChanged(
+                        visibility = View.VISIBLE,
+                        flags = effectiveVisualFlags,
+                        geometry = lockedGeometry,
                         forceLayoutUpdate = true,
                     )
                 }
-            } else if (isGrowing) {
+            } else if (isCollapsing) {
+                if (currentVisual != null && (effectiveVisualFlags != currentVisual.flags || currentVisual.visibility != View.VISIBLE)) {
+                    updateVisualLayoutIfChanged(
+                        visibility = View.VISIBLE,
+                        flags = effectiveVisualFlags,
+                        geometry = lockedGeometry,
+                        forceLayoutUpdate = true,
+                    )
+                }
+            } else {
                 updateVisualLayoutIfChanged(
                     visibility = View.VISIBLE,
-                    flags = wakeFlags,
-                    geometry = geometry,
+                    flags = effectiveVisualFlags,
+                    geometry = lockedGeometry,
                     forceLayoutUpdate = wakingFromSleep || forceLayoutUpdate || geometryChanged,
-                )
-            } else if (!geometryChanged) {
-                updateVisualLayoutIfChanged(
-                    visibility = View.VISIBLE,
-                    flags = wakeFlags,
-                    geometry = geometry,
-                    forceLayoutUpdate = wakingFromSleep || forceLayoutUpdate,
                 )
             }
 
@@ -2009,6 +2221,42 @@ class IslandOverlayService : AccessibilityService() {
         ) {
             sleepNow(forceLayoutUpdate = forceLayoutUpdate)
         } else {
+            val currentVisual = cachedVisualWindow
+            if (isOverlayAwake && currentVisual != null &&
+                (geometry.visualWidth < currentVisual.width || geometry.visualHeight < currentVisual.height)
+            ) {
+                val shouldArmTimer = !isCollapsing || geometryChanged
+                isCollapsing = true
+                if (shouldArmTimer) {
+                    collapseFallbackJob?.cancel()
+                    collapseFallbackJob = serviceScope.launch {
+                        delay(COLLAPSE_FALLBACK_TIMEOUT_MS)
+                        if (isCollapsing) {
+                            handleCollapseAnimationSettled()
+                        }
+                    }
+                }
+                val lockedGeometry = geometry.copy(
+                    gravity = currentVisual.gravity,
+                    visualX = currentVisual.x,
+                    visualY = currentVisual.y,
+                    visualWidth = currentVisual.width,
+                    visualHeight = currentVisual.height,
+                )
+                val safeFlags = if (isWindowSecureAppliedState.value) {
+                    VISUAL_COLLAPSED_FLAGS or WindowManager.LayoutParams.FLAG_SECURE
+                } else {
+                    VISUAL_COLLAPSED_FLAGS
+                }
+                if (safeFlags != currentVisual.flags) {
+                    updateVisualLayoutIfChanged(
+                        visibility = View.VISIBLE,
+                        flags = safeFlags,
+                        geometry = lockedGeometry,
+                        forceLayoutUpdate = true,
+                    )
+                }
+            }
             updateTouchLayoutIfChanged(
                 geometry = geometry,
                 forceLayoutUpdate = forceLayoutUpdate || geometryChanged,
@@ -2551,6 +2799,8 @@ class IslandOverlayService : AccessibilityService() {
         expandedState.value = expanded
         if (expanded) {
             touchPhysics.value = IslandTouchPhysics()
+        } else {
+            imagePreviewExpandedState.value = false
         }
         mediaTracker?.setExpanded(expanded)
         val locked = isDeviceLocked.value
@@ -2647,46 +2897,66 @@ class IslandOverlayService : AccessibilityService() {
     }
 
     private fun handleCollapseAnimationSettled() {
+        collapseFallbackJob?.cancel()
+        collapseFallbackJob = null
+        val wasCollapsing = isCollapsing
+        isCollapsing = false
         val targetGeom = windowGeometryState.value
         val currentVisual = cachedVisualWindow ?: return
-        if (targetGeom.visualWidth < currentVisual.width || targetGeom.visualHeight < currentVisual.height) {
-            val prefs = IslandPreferences.getInstance(applicationContext)
-            val forcedPreview = prefs.forcedPreviewState.value
-            val isPreviewActive = forcedPreview != null && forcedPreview != IslandPreviewState.NONE
-            val notif = notificationTracker?.notificationState?.value
-            val liveList = liveActivityTracker?.activities?.value.orEmpty()
-            val sysOngoing = systemEventTracker?.ongoingIndicators?.value.orEmpty()
-            val sysTransient = systemEventTracker?.transientEvent?.value
-            val activeCallList = liveList.filterIsInstance<LiveActivityState.CallActivity>()
-            val landscapeAlertOnly = false
-            val hasPrivateLive = if (landscapeAlertOnly) {
-                activeCallList.isNotEmpty()
-            } else {
-                liveList.any { it !is LiveActivityState.TimerActivity }
-            }
-            val hasPrivateSystem = !landscapeAlertOnly &&
-                sysOngoing.any { it is SystemEventState.SystemBadgeEvent }
-            val replyActive = notificationTracker?.activeReplyTarget?.value != null
+        val boundsChanged = targetGeom.visualWidth < currentVisual.width ||
+            targetGeom.visualHeight < currentVisual.height ||
+            targetGeom.visualX != currentVisual.x ||
+            targetGeom.visualY != currentVisual.y
+        if (!wasCollapsing && !boundsChanged) return
 
-            val targetFlags = computeVisualFlags(
-                expanded = expandedState.value,
-                isScreenOn = isScreenOnState.value,
-                isLocked = isDeviceLocked.value,
-                hideCompletelyOnLockScreen = prefs.config.value.hideCompletelyOnLockScreen,
-                hasNotification = notif != null,
-                hasPrivateLive = hasPrivateLive,
-                hasPrivateSystem = hasPrivateSystem,
-                inlineReplyActive = replyActive,
-                forcedPreviewActive = isPreviewActive,
-                hasInteractiveTransient = sysTransient != null,
-            )
-            updateVisualLayoutIfChanged(
-                visibility = visualView?.visibility ?: View.VISIBLE,
-                flags = targetFlags,
-                geometry = targetGeom,
-                forceLayoutUpdate = true,
-            )
+        val prefs = IslandPreferences.getInstance(applicationContext)
+        val forcedPreview = prefs.forcedPreviewState.value
+        val isPreviewActive = forcedPreview != null && forcedPreview != IslandPreviewState.NONE
+        val locked = isDeviceLocked.value
+        val allowLockDisplay = !locked || !prefs.config.value.hideCompletelyOnLockScreen
+        val notif = if (allowLockDisplay) notificationTracker?.notificationState?.value else null
+        val liveList = if (allowLockDisplay) liveActivityTracker?.activities?.value.orEmpty() else emptyList()
+        val sysOngoing = if (allowLockDisplay) {
+            filterOngoingSystemForLock(systemEventTracker?.ongoingIndicators?.value.orEmpty(), locked)
+        } else {
+            emptyList()
         }
+        val sysTransient = if (allowLockDisplay) {
+            filterTransientSystemForLock(systemEventTracker?.transientEvent?.value, locked)
+        } else {
+            null
+        }
+        val activeCallList = liveList.filterIsInstance<LiveActivityState.CallActivity>()
+        val landscapeAlertOnly = false
+        val hasPrivateLive = if (landscapeAlertOnly) {
+            activeCallList.isNotEmpty()
+        } else {
+            liveList.any { it !is LiveActivityState.TimerActivity }
+        }
+        val hasPrivateSystem = !landscapeAlertOnly &&
+            sysOngoing.any { it is SystemEventState.SystemBadgeEvent }
+        val replyActive = !locked && notificationTracker?.activeReplyTarget?.value != null
+
+        val targetFlags = computeVisualFlags(
+            expanded = expandedState.value || prefs.previewExpandedOverride.value,
+            isScreenOn = isScreenOnState.value,
+            isLocked = locked,
+            hideCompletelyOnLockScreen = prefs.config.value.hideCompletelyOnLockScreen,
+            hasNotification = notif != null,
+            hasPrivateLive = hasPrivateLive,
+            hasPrivateSystem = hasPrivateSystem,
+            inlineReplyActive = replyActive,
+            forcedPreviewActive = isPreviewActive,
+            hasInteractiveTransient = sysTransient != null,
+        )
+        isWindowSecureAppliedState.value = (targetFlags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        val targetVisibility = if (isOverlayAwake) View.VISIBLE else View.GONE
+        updateVisualLayoutIfChanged(
+            visibility = targetVisibility,
+            flags = targetFlags,
+            geometry = targetGeom,
+            forceLayoutUpdate = true,
+        )
     }
 
     private fun updateVisualLayoutIfChanged(
@@ -2748,9 +3018,12 @@ class IslandOverlayService : AccessibilityService() {
         if (view.visibility != visibility) {
             view.visibility = visibility
         }
+        val enforcedFlags = flags or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         val layoutChanged = forceLayoutUpdate ||
             cache == null ||
-            cache.flags != flags ||
+            cache.flags != enforcedFlags ||
             cache.gravity != gravity ||
             cache.x != x ||
             cache.y != y ||
@@ -2758,7 +3031,7 @@ class IslandOverlayService : AccessibilityService() {
             cache.height != height
         var layoutApplied = !layoutChanged
         if (layoutChanged) {
-            params.flags = flags
+            params.flags = enforcedFlags
             params.gravity = gravity
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -2780,11 +3053,11 @@ class IslandOverlayService : AccessibilityService() {
             }
         }
         if (cache == null) {
-            return CachedWindowState(visibility, flags, gravity, x, y, width, height)
+            return CachedWindowState(visibility, enforcedFlags, gravity, x, y, width, height)
         }
         cache.visibility = visibility
         if (layoutApplied) {
-            cache.flags = flags
+            cache.flags = enforcedFlags
             cache.gravity = gravity
             cache.x = x
             cache.y = y
@@ -2807,10 +3080,14 @@ class IslandOverlayService : AccessibilityService() {
         overlayObserverJob = null
         sleepJob?.cancel()
         sleepJob = null
+        collapseFallbackJob?.cancel()
+        collapseFallbackJob = null
+        isCollapsing = false
         isOverlayAwake = false
         peekJob?.cancel()
         peekJob = null
         expandedState.value = false
+        imagePreviewExpandedState.value = false
         touchPhysics.value = IslandTouchPhysics()
         mediaTracker?.setExpanded(false)
         notificationTracker?.setExpanded(false)
@@ -2863,6 +3140,7 @@ class IslandOverlayService : AccessibilityService() {
         val x: Float,
         val y: Float,
         val previewExpandedOverride: Boolean,
+        val imagePreviewExpanded: Boolean = false,
     )
 
     private data class WindowUiState(
@@ -2875,6 +3153,7 @@ class IslandOverlayService : AccessibilityService() {
         val expandedOffsetXDp: Float = IslandPreferences.DEFAULT_EXPANDED_OFFSET_X_DP,
         val expandedOffsetYDp: Float = IslandPreferences.DEFAULT_EXPANDED_OFFSET_Y_DP,
         val previewExpandedOverride: Boolean = false,
+        val imagePreviewExpanded: Boolean = false,
     )
 
     private data class WindowGeometrySpec(
@@ -2895,6 +3174,10 @@ class IslandOverlayService : AccessibilityService() {
         val isVerticalSidePill: Boolean = false,
         val isPresentingHorizontalCard: Boolean = false,
         val landscapeScreenWidthDp: Int = 0,
+        val portraitScreenWidthDp: Int = 0,
+        val expandedPositionMode: String = IslandPreferences.DEFAULT_EXPANDED_POSITION_MODE,
+        val collapsedShiftXDp: Float = 0f,
+        val collapsedShiftYDp: Float = 0f,
         val expandedShiftXDp: Float = 0f,
         val expandedShiftYDp: Float = 0f,
     )
@@ -2937,6 +3220,7 @@ class IslandOverlayService : AccessibilityService() {
         val expandedOffsetXDp: Float = IslandPreferences.DEFAULT_EXPANDED_OFFSET_X_DP,
         val expandedOffsetYDp: Float = IslandPreferences.DEFAULT_EXPANDED_OFFSET_Y_DP,
         val previewExpandedOverride: Boolean = false,
+        val imagePreviewExpanded: Boolean = false,
     )
 
     private data class CachedWindowState(
@@ -3033,6 +3317,7 @@ class IslandOverlayService : AccessibilityService() {
         private const val VISUAL_WINDOW_HEIGHT_DP = 420
         private const val LANDSCAPE_VISUAL_WINDOW_HEIGHT_DP = 340
         private const val VERTICAL_SETTLE_DURATION_MS = 420L
+        private const val COLLAPSE_FALLBACK_TIMEOUT_MS = 900L
         private const val PEEK_FOCUS_MS = 10_000L
         private const val UNLOCK_ANIMATION_DURATION_MS = 750L
         private const val HIDE_SLEEP_DELAY_MS = 800L
