@@ -1,91 +1,69 @@
-# GlassUI (`com.rishav.glassui`)
+# GlassUI
 
-A lightweight, **100% offline** Android customization suite combining a liquid Dynamic Island overlay with Nothing OS-inspired Home Screen and Lock Screen widgets.
+**A 120Hz, privacy-first Dynamic Island overlay and OLED glass utility for Android.**
 
-[![Release](https://img.shields.io/badge/release-v1.0.0-brightgreen)](https://github.com/RishavK1811/GlassUI/releases/tag/v1.0.0)
-[![Platform](https://img.shields.io/badge/platform-Android-blue)](https://github.com/RishavK1811/GlassUI/releases/tag/v1.0.0)
-[![Privacy](https://img.shields.io/badge/network-100%25%20Offline-orange)](https://github.com/RishavK1811/GlassUI/releases/tag/v1.0.0)
-[![Signing](https://img.shields.io/badge/APK%20Signature-V3%20Signed-informational)](https://github.com/RishavK1811/GlassUI/releases/tag/v1.0.0)
+[![Version](https://img.shields.io/badge/Version-1.1.0-0A84FF?style=flat-square)](https://github.com/RishavK1811/GlassUI/releases/tag/v1.1.0)
+[![Platform](https://img.shields.io/badge/Platform-Android%20(Kotlin%20%2B%20Compose)-3DDC84?style=flat-square)](https://developer.android.com/jetpack/compose)
+[![Refresh Rate](https://img.shields.io/badge/Rendering-120Hz%20ProMotion%20Engine-FFFFFF?style=flat-square)](#120hz-engine--verified-battery-profile)
+[![Privacy](https://img.shields.io/badge/Internet%20Permission-None%20(100%25%20Offline)-10B981?style=flat-square)](#privacy--security-architecture)
 
----
-
-## Download (`v1.0.0`)
-
-1. Open the **[GlassUI v1.0.0 Release Page](https://github.com/RishavK1811/GlassUI/releases/tag/v1.0.0)**.
-2. Download **`GlassUI-v1.0.0.apk`** (`2.55 MiB`) and **`GlassUI-v1.0.0.apk.sha256`**.
-3. Verify file integrity before installing:
-
-```bash
-sha256sum -c GlassUI-v1.0.0.apk.sha256
-```
-
-Expected SHA-256 checksum:
-
-```text
-096aea1d2b5f9c36302da119486d4a0007eed97f242a7222bdc7ec4961323fab  GlassUI-v1.0.0.apk
-```
+GlassUI brings an iOS-inspired Dynamic Island experience to Android punch-hole displays without background battery drain or network permissions. Built with Jetpack Compose and a hardware-accelerated `WindowManager` overlay, it pairs a Nothing OS-inspired obsidian OLED aesthetic (`#060709`) with fluid 120Hz spring physics.
 
 ---
 
 ## Key Features
 
-- **Dynamic Island Overlay (`IslandOverlayService`):**
-  - Smooth spring morphing and liquid-style pill transitions.
-  - Real-time audio waveform rendering (22 FPS), incoming call controls, and charging/system event states.
-  - Automatic physical camera-cutout awareness in landscape orientation.
-- **Nothing OS Home Screen Widgets:**
-  - **Nothing Clock** widget (`NothingClockWidgetProvider`) with dot-matrix styling.
-  - **Nothing Battery Ring** widget (`NothingBatteryWidgetProvider`) with clean visual battery indicator.
-  - **Nothing Photo Frame** widget (`NothingPhotoWidgetProvider`) supporting `Original`, `Nothing B&W`, and `Dot B&W` filters with tap cycling.
-- **Nothing OS Lock Screen Strip (`LockScreenWidgetsOverlay`):**
-  - Independent Lock Screen styles (`Glass`, `AMOLED`, and `Outline`).
-  - Fast detachment on unlock/screen-off (`<80ms` target) with zero idle background drain when inactive.
-- **Privacy & Customization Controls:**
-  - App blocklist management (`PrivacyBlocklistSheet`) so sensitive apps stay excluded from notification/overlay surfacing.
+### 120Hz Liquid Motion & Floating Squircle Design
+- **Native 120Hz Display Pipeline:** Requests hardware 120Hz display mode in both `MainActivity` and the `WindowManager` overlay (`8ms` median frame time).
+- **iOS-Grade Open & Close Choreography:** Combines tactile tap-press squish (`0.94f`), a plush `480ms` liquid spring expansion, and a smooth `540ms` deceleration close tail with GPU `graphicsLayer` content cross-fades.
+- **Floating 4-Corner Squircle:** Expanded cards render as uniform `42.dp` rounded squircles with a `0.8.dp` hairline border, clean top clearance around the front camera punch-hole, and balanced `12.dp` horizontal margins.
+- **OLED Bento Dashboard & Adaptive Icon:** Modular `#060709` glass cards across Home and Settings, accompanied by a frosted adaptive and monochrome launcher icon.
+
+### Smart Context & Landscape Cutout Sync
+- **Horizontal Landscape Alignment:** Keeps the Dynamic Island horizontal and cleanly positioned beside the punch-hole camera cutout in Landscape (`ROTATION_90` / `ROTATION_270`)—or centered at the top (`TOP` mode)—across Idle, Music, Calls, Volume, Charging, and Notifications.
+- **Dedicated Music Player Filter:** Displays Now Playing pills exclusively for music and audio players (Spotify, YouTube Music, Apple Music, JioSaavn, Wynk, Poweramp, Musicolet, etc.) while ignoring video players, OTT streaming apps, and web browsers (YouTube, MX Player, VLC, Netflix, Chrome, etc.).
+- **Zero-Latency Interactive Volume HUD:** Triggers on the very first hardware volume button press (with or without active music), featuring a touch-drag horizontal volume slider, tap-to-mute speaker toggle, and `1.4s` auto-dismiss.
+- **Camera Avoidance & Full-Width Event Pills:** Configurable Expanded Card placement (**On Camera**, **Below Punch-Hole**, or **Custom Offset**) with live preview, plus full-width non-clipped Charging and Unlock animations.
 
 ---
 
-## Security & Privacy Architecture
+## 120Hz Engine & Verified Battery Profile
 
-GlassUI is designed around **local-only execution** and **minimal attack surface**:
+GlassUI is engineered to sleep completely when no island event is active. Audited via Android `dumpsys gfxinfo`, `dumpsys batterystats`, and `top` on a 120Hz device:
 
-- **Zero Network Access:** No `INTERNET` permission, no telemetry/analytics SDKs, and `0` network bytes transferred in runtime `netstats` checks.
-- **Hardened Build & Signing:** Signed with APK Signature Scheme v3, `android:allowBackup="false"`, and non-debuggable release configuration (`run-as` blocked on release builds).
-- **Audited Codebase:** Checked with Gitleaks (secret scanning), Semgrep (`p/kotlin` and `p/security-audit`), `aapt2` manifest inspection, and ADB runtime/broadcast fuzz testing.
-
----
-
-## Required Android Permissions
-
-Depending on which features you enable, Android will ask for only the permissions required for local device UI behavior:
-
-- **Display over other apps (`SYSTEM_ALERT_WINDOW`)** — required to render the Dynamic Island overlay and Lock Screen widget strip.
-- **Notification Listener Access** — required only if you enable notification/media/call states inside the Dynamic Island.
-- **Accessibility Service** — used strictly locally on device for lock-screen/cutout context and never transmitted externally.
+| Benchmark Stage | Measured Result | Technical Behavior |
+| :--- | :--- | :--- |
+| **Idle (Screen On, 10s)** | **`0` frames rendered \| `0.0%` CPU** | Zero recomposition loops or active frame callbacks when idle |
+| **Background App Scroll (10s)** | **`0` frames rendered \| `0.0%` CPU** | Strict accessibility event filtering prevents scroll-induced wakeups |
+| **Active 120Hz Morph & Volume** | **`8ms` median frame time \| `0` post-settle frames** | Hits native 120Hz (`8.33ms` budget) and halts immediately after settle |
+| **Screen-Off Hibernation** | **`0` active wake locks** | Releases all overlay animation work when display turns off |
+| **Network Traffic** | **`0 B` sent / `0 B` received** | No `INTERNET` permission declared in `AndroidManifest.xml` |
 
 ---
 
-## Project Structure
+## Privacy & Security Architecture
 
-```text
-app/src/main/java/com/rishav/glassui/
-├── MainActivity.kt
-├── core/
-│   ├── glass/        # GlassPill, GlassComponents, AppleIcons
-│   └── system/       # PendingIntentHelper, SystemPopupController
-├── feature/
-│   ├── island/       # IslandOverlayService, trackers, waveform, media & live activity UI
-│   └── widgets/      # NothingClock, NothingBattery, NothingPhoto & LockScreenWidgetsOverlay
-└── ui/
-    ├── home/         # GlassAppScreen, WidgetsHubScreen, Settings & PrivacyBlocklistSheet
-    ├── onboarding/   # OnboardingScreen
-    └── theme/        # Theme.kt
-```
+- **Zero `INTERNET` Permission:** GlassUI cannot transmit data over Wi-Fi or mobile data—zero analytics, zero crash telemetry, and zero cloud dependencies.
+- **Tight Active-Only `FLAG_SECURE`:** Applies `FLAG_SECURE` dynamically only while sensitive Dynamic Island popups (notifications, incoming calls) are expanded or active, keeping the rest of your screen recordable when idle.
+- **Pre-Pickup Call Auto-Dismiss & Safe Popup Control:** Automatically clears incoming call capsules once answered and manages heads-up suppression via uninstall-safe `AutomaticZenRule` APIs.
 
 ---
 
-## Author
+## Permissions Explained
 
-**Rishav Kumar**
-- GitHub: [@RishavK1811](https://github.com/RishavK1811)
-- Portfolio: [rishavkumarportfolio.vercel.app](https://rishavkumarportfolio.vercel.app)
+| Permission / Service | Purpose |
+| :--- | :--- |
+| **Display Over Other Apps** (`SYSTEM_ALERT_WINDOW`) | Renders the Dynamic Island capsule around the front camera punch-hole. |
+| **Notification Access** (`BIND_NOTIFICATION_LISTENER_SERVICE`) | Reads active music session metadata and incoming notification alerts locally. |
+| **Accessibility Service** (`BIND_ACCESSIBILITY_SERVICE`) | Listens strictly for hardware volume key presses (`FLAG_REQUEST_FILTER_KEY_EVENTS`) to drive the instant Volume HUD—reads zero screen content. |
+| **Phone State / Calls** (`READ_PHONE_STATE`, `ANSWER_PHONE_CALLS`) | Displays incoming/ongoing call capsules with quick accept/decline actions. |
+
+---
+
+## Installation & Setup
+
+1. Download **`GlassUI-v1.1.0.apk`** from the [GitHub Releases](https://github.com/RishavK1811/GlassUI/releases) page and install it on your Android device (Android 10+).
+2. Open **GlassUI** and grant **Overlay**, **Notification Access**, and **Accessibility** permissions from the setup cards.
+3. *(Optional)* Exempt GlassUI from aggressive OEM battery killing so the overlay stays responsive:
+   ```bash
+   adb shell dumpsys deviceidle whitelist +com.rishav.glassui
