@@ -331,154 +331,154 @@ fun GlassPill(
     ) {
         Box(
             modifier = modifier
-            .layout { measurable, _ ->
-                val wPx = widthState.value.roundToPx().coerceAtLeast(0)
-                val hPx = heightState.value.roundToPx().coerceAtLeast(0)
-                val placeable = measurable.measure(Constraints.fixed(wPx, hPx))
-                layout(wPx, hPx) {
-                    placeable.placeRelative(0, 0)
-                }
-            }
-            .graphicsLayer {
-                val px = pullXProvider()
-                val py = pullYProvider()
-                val shiftX = animatedShiftXState.value.toPx()
-                val shiftY = animatedShiftYState.value.toPx()
-                rotationZ = 0f
-                transformOrigin = contentTransformOrigin
-                translationX = px + shiftX
-                translationY = py + shiftY
-                scaleX = pressScale * pressScaleXProvider() + abs(px) * 0.0025f
-                scaleY = pressScale * pressScaleYProvider() + abs(py) * 0.003f
-                alpha = visibilityAlphaState.value.coerceIn(0f, 1f)
-                clip = true
-                shape = dynamicRoundedShape
-            }
-            .background(Color.Black, dynamicRoundedShape)
-            .drawWithCache {
-                val strokePx = 0.8.dp.toPx()
-                val halfStroke = strokePx * 0.5f
-                onDrawWithContent {
-                    drawContent()
-                    if (size.width >= 1f && size.height >= 1f) {
-                        val maxCornerDp = minOf(widthState.value.value, heightState.value.value) / 2f
-                        val clampedCornerDp = cornerState.value.value.coerceIn(0f, maxCornerDp.coerceAtLeast(0f))
-                        val r = clampedCornerDp.dp.toPx().coerceIn(0f, minOf(size.width, size.height) / 2f)
-                        val insetR = (r - halfStroke).coerceAtLeast(0f)
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = 0.14f),
-                            topLeft = Offset(halfStroke, halfStroke),
-                            size = Size(
-                                width = (size.width - strokePx).coerceAtLeast(0f),
-                                height = (size.height - strokePx).coerceAtLeast(0f),
-                            ),
-                            cornerRadius = CornerRadius(insetR, insetR),
-                            style = Stroke(width = strokePx),
-                        )
+                .layout { measurable, _ ->
+                    val wPx = widthState.value.roundToPx().coerceAtLeast(0)
+                    val hPx = heightState.value.roundToPx().coerceAtLeast(0)
+                    val placeable = measurable.measure(Constraints.fixed(wPx, hPx))
+                    layout(wPx, hPx) {
+                        placeable.placeRelative(0, 0)
                     }
                 }
-            }
-            .let { mod ->
-                if (!isTargetExpanded) return@let mod
-                mod
-                    .pointerInput(morphState) {
-                        var dragY = 0f
-                        var fired = false
-                        detectVerticalDragGestures(
-                            onDragStart = {
-                                dragY = 0f
-                                fired = false
-                            },
-                            onVerticalDrag = { _, dragAmount ->
-                                dragY += dragAmount
-                                if (!fired && dragY < -swipeThresholdPx) {
-                                    fired = true
-                                    onSwipeUp()
-                                } else if (!fired && dragY > swipeThresholdPx) {
-                                    fired = true
-                                    onSwipeDown()
-                                }
-                            },
-                        )
-                    }
-                    .let { hMod ->
-                        if (!canSwipeHorizontal) return@let hMod
-                        hMod.pointerInput(morphState, canSwipeHorizontal) {
-                            var totalDragX = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = { totalDragX = 0f },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    totalDragX += dragAmount
-                                },
-                                onDragEnd = {
-                                    if (abs(totalDragX) > swipeThresholdPx) {
-                                        onHorizontalSwipe(totalDragX)
-                                    }
-                                    totalDragX = 0f
-                                },
-                                onDragCancel = { totalDragX = 0f },
+                .graphicsLayer {
+                    val px = pullXProvider()
+                    val py = pullYProvider()
+                    val shiftX = animatedShiftXState.value.toPx()
+                    val shiftY = animatedShiftYState.value.toPx()
+                    rotationZ = 0f
+                    transformOrigin = contentTransformOrigin
+                    translationX = px + shiftX
+                    translationY = py + shiftY
+                    scaleX = pressScale * pressScaleXProvider() + abs(px) * 0.0025f
+                    scaleY = pressScale * pressScaleYProvider() + abs(py) * 0.003f
+                    alpha = visibilityAlphaState.value.coerceIn(0f, 1f)
+                    clip = true
+                    shape = dynamicRoundedShape
+                }
+                .background(Color.Black, dynamicRoundedShape)
+                .drawWithCache {
+                    val strokePx = 0.8.dp.toPx()
+                    val halfStroke = strokePx * 0.5f
+                    onDrawWithContent {
+                        drawContent()
+                        if (size.width >= 1f && size.height >= 1f) {
+                            val maxCornerDp = minOf(widthState.value.value, heightState.value.value) / 2f
+                            val clampedCornerDp = cornerState.value.value.coerceIn(0f, maxCornerDp.coerceAtLeast(0f))
+                            val r = clampedCornerDp.dp.toPx().coerceIn(0f, minOf(size.width, size.height) / 2f)
+                            val insetR = (r - halfStroke).coerceAtLeast(0f)
+                            drawRoundRect(
+                                color = Color.White.copy(alpha = 0.14f),
+                                topLeft = Offset(halfStroke, halfStroke),
+                                size = Size(
+                                    width = (size.width - strokePx).coerceAtLeast(0f),
+                                    height = (size.height - strokePx).coerceAtLeast(0f),
+                                ),
+                                cornerRadius = CornerRadius(insetR, insetR),
+                                style = Stroke(width = strokePx),
                             )
                         }
                     }
-            }
-            .let { mod ->
-                if (morphState == PillMorphState.COMPACT_SYSTEM_EVENT || morphState == PillMorphState.EXPANDED_SYSTEM_EVENT) {
-                    mod
-                } else {
-                    mod.clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onClick,
-                    )
                 }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (showCollapsedSlot) {
-            Box(
-                modifier = Modifier
-                    .requiredWidth(collapsedWidth)
-                    .requiredSize(width = collapsedWidth, height = collapsedHeight)
-                    .then(
-                        if (applySlotOpticalGraphics) {
-                            Modifier.graphicsLayer {
-                                val p = collapsedOpticalState.value.coerceIn(0f, 1f)
-                                alpha = p
-                                val s = 0.88f + 0.12f * p
-                                scaleX = s
-                                scaleY = s
+                .let { mod ->
+                    if (!isTargetExpanded) return@let mod
+                    mod
+                        .pointerInput(morphState) {
+                            var dragY = 0f
+                            var fired = false
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    dragY = 0f
+                                    fired = false
+                                },
+                                onVerticalDrag = { _, dragAmount ->
+                                    dragY += dragAmount
+                                    if (!fired && dragY < -swipeThresholdPx) {
+                                        fired = true
+                                        onSwipeUp()
+                                    } else if (!fired && dragY > swipeThresholdPx) {
+                                        fired = true
+                                        onSwipeDown()
+                                    }
+                                },
+                            )
+                        }
+                        .let { hMod ->
+                            if (!canSwipeHorizontal) return@let hMod
+                            hMod.pointerInput(morphState, canSwipeHorizontal) {
+                                var totalDragX = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { totalDragX = 0f },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        totalDragX += dragAmount
+                                    },
+                                    onDragEnd = {
+                                        if (abs(totalDragX) > swipeThresholdPx) {
+                                            onHorizontalSwipe(totalDragX)
+                                        }
+                                        totalDragX = 0f
+                                    },
+                                    onDragCancel = { totalDragX = 0f },
+                                )
                             }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                content = collapsedContent,
-            )
-        }
+                        }
+                }
+                .let { mod ->
+                    if (morphState == PillMorphState.COMPACT_SYSTEM_EVENT || morphState == PillMorphState.EXPANDED_SYSTEM_EVENT) {
+                        mod
+                    } else {
+                        mod.clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick,
+                        )
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (showCollapsedSlot) {
+                Box(
+                    modifier = Modifier
+                        .requiredWidth(collapsedWidth)
+                        .requiredSize(width = collapsedWidth, height = collapsedHeight)
+                        .then(
+                            if (applySlotOpticalGraphics) {
+                                Modifier.graphicsLayer {
+                                    val p = collapsedOpticalState.value.coerceIn(0f, 1f)
+                                    alpha = p
+                                    val s = 0.88f + 0.12f * p
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    content = collapsedContent,
+                )
+            }
 
-        if (showExpandedSlot) {
-            Box(
-                modifier = Modifier
-                    .requiredWidth(expandedWidth)
-                    .requiredSize(width = expandedWidth, height = expandedHeight)
-                    .then(
-                        if (applySlotOpticalGraphics) {
-                            Modifier.graphicsLayer {
-                                val p = expandedOpticalState.value.coerceIn(0f, 1f)
-                                alpha = p
-                                transformOrigin = contentTransformOrigin
-                                val s = 0.88f + 0.12f * p
-                                scaleX = s
-                                scaleY = s
-                            }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                content = expandedContent,
-            )
-        }
+            if (showExpandedSlot) {
+                Box(
+                    modifier = Modifier
+                        .requiredWidth(expandedWidth)
+                        .requiredSize(width = expandedWidth, height = expandedHeight)
+                        .then(
+                            if (applySlotOpticalGraphics) {
+                                Modifier.graphicsLayer {
+                                    val p = expandedOpticalState.value.coerceIn(0f, 1f)
+                                    alpha = p
+                                    transformOrigin = contentTransformOrigin
+                                    val s = 0.88f + 0.12f * p
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    content = expandedContent,
+                )
+            }
         }
     }
 }

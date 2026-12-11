@@ -678,11 +678,17 @@ class IslandOverlayService : AccessibilityService() {
             ?: visualView?.rootWindowInsets?.displayCutout
             ?: displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.cutout
         val cutoutTopRect = cutout?.boundingRectTop?.takeIf { !it.isEmpty }
-            ?: cutout?.boundingRects?.firstOrNull { !it.isEmpty && it.centerY() < screenH / 2 }
+            ?: if (!anchor.isLandscape) {
+                cutout?.boundingRects?.firstOrNull { !it.isEmpty && it.centerY() < screenH / 2 }
+            } else {
+                null
+            }
 
         val resolvedCustom = config.customConfig.resolveEffective(screenWidthDp)
         val userOffsetYPx = dpToPx((config.offsetY + resolvedCustom.offsetYDp).roundToInt())
-        val effOffsetX = if (anchor.isLandscape) 0 else dpToPx((config.offsetX + resolvedCustom.offsetXDp).roundToInt())
+        val activeOffsetXPx = if (anchor.isLandscape) 0 else dpToPx((config.offsetX + resolvedCustom.offsetXDp).roundToInt())
+        val cutoutCenterX = cutoutTopRect?.takeIf { !it.isEmpty }?.centerX() ?: (screenW / 2)
+        val effOffsetX = (cutoutCenterX - (screenW / 2)) + activeOffsetXPx
 
         val forcedPreview = IslandPreferences.getInstance(applicationContext).forcedPreviewState.value
         val isExpandedNow = effectiveExpanded || forcedPreview == IslandPreviewState.EXPANDED
@@ -929,12 +935,12 @@ class IslandOverlayService : AccessibilityService() {
 
                 WindowGeometrySpec(
                     gravity = gravity,
-                    visualX = 0,
+                    visualX = effOffsetX,
                     visualY = topMarginPx,
                     visualWidth = tightLandW,
                     visualHeight = tightLandH,
                     visualCornerOffsetYDp = 0,
-                    touchX = 0,
+                    touchX = if (touchHidden) 0 else effOffsetX,
                     touchY = if (touchHidden) 0 else topMarginPx,
                     touchWidth = touchW,
                     touchHeight = touchH,
