@@ -28,10 +28,12 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface as MaterialSurface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
@@ -920,8 +922,8 @@ class IslandOverlayService : AccessibilityService() {
                 val topMarginPx = dpToPx(LANDSCAPE_TOP_OFFSET_DP)
                 val activeLandWDp = if (isExpandedNow) LANDSCAPE_MAX_CARD_WIDTH_DP.toFloat() + 16f else actualCollapsedWidthDp + 16f
                 val activeLandHDp = if (isExpandedNow) maxOf(expandedCardHeightDp + 16f, 194f) else maxOf(actualCollapsedHeightDp, 36f) + 12f
-                val tightLandW = dpToPx(activeLandWDp.roundToInt()).coerceAtMost(screenW)
-                val tightLandH = dpToPx(activeLandHDp.roundToInt()).coerceAtMost(screenH)
+                val tightLandW = toEvenPx(dpToPx(activeLandWDp.roundToInt())).coerceAtMost(screenW)
+                val tightLandH = toEvenPx(dpToPx(activeLandHDp.roundToInt())).coerceAtMost(screenH)
                 val touchW = if (touchHidden) 1 else dpToPx(actualCollapsedWidthDp.roundToInt()).coerceAtMost(screenW)
                 val touchH = if (touchHidden) 1 else pillHeightPx
 
@@ -1364,6 +1366,7 @@ class IslandOverlayService : AccessibilityService() {
             setContent {
                 MaterialTheme(colorScheme = darkColorScheme()) {
                     MaterialSurface(
+                        modifier = Modifier.fillMaxSize(),
                         color = androidx.compose.ui.graphics.Color.Transparent,
                         contentColor = androidx.compose.ui.graphics.Color.White,
                         shadowElevation = 0.dp,
@@ -1688,7 +1691,7 @@ class IslandOverlayService : AccessibilityService() {
 
         cachedVisualWindow = CachedWindowState(
             visibility = initialVisualVisibility,
-            flags = initialVisualFlags,
+            flags = fixedVisualParams.flags,
             gravity = initialGeometry.gravity,
             x = initialGeometry.visualX,
             y = initialGeometry.visualY,

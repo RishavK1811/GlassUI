@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
@@ -186,14 +187,18 @@ fun GlassPill(
         val cornerGrowing = isTargetExpanded || targetCorner > cornerState.value + 0.1.dp
         val anyShrinking = targetWidth < widthState.value - 0.1.dp ||
             targetHeight < heightState.value - 0.1.dp
+        val isCollapsingMotion = !isTargetExpanded && (
+            anyShrinking ||
+                (!widthGrowing && !heightGrowing)
+            )
 
         val widthSpec = if (widthGrowing) expandWidthDpSpec else collapseWidthDpSpec
         val heightSpec = if (heightGrowing) expandHeightDpSpec else collapseHeightDpSpec
         val cornerSpec = if (cornerGrowing) expandCornerDpSpec else collapseCornerDpSpec
-        val shiftSpec = if (isTargetExpanded || widthGrowing || heightGrowing) {
-            expandWidthDpSpec
-        } else {
+        val shiftSpec = if (isCollapsingMotion) {
             collapseWidthDpSpec
+        } else {
+            expandWidthDpSpec
         }
 
         coroutineScope {
@@ -314,8 +319,18 @@ fun GlassPill(
         }
     }
 
+    val rootAlignment = when {
+        isVerticalSidePill && anchorEdge == IslandAnchorEdge.LEFT_CUTOUT -> Alignment.CenterStart
+        isVerticalSidePill && anchorEdge == IslandAnchorEdge.RIGHT_CUTOUT -> Alignment.CenterEnd
+        else -> Alignment.TopCenter
+    }
+
     Box(
-        modifier = modifier
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = rootAlignment,
+    ) {
+        Box(
+            modifier = modifier
             .layout { measurable, _ ->
                 val wPx = widthState.value.roundToPx().coerceAtLeast(0)
                 val hPx = heightState.value.roundToPx().coerceAtLeast(0)
@@ -463,6 +478,7 @@ fun GlassPill(
                     ),
                 content = expandedContent,
             )
+        }
         }
     }
 }
